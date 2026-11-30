@@ -2101,6 +2101,7 @@ de buget și butonul verde „Generează recomandarea” deschid panoul „Bilet
 analiză”. Schimbarea bugetului actualizează glisoarele. Alegerea manuală a unui cod LR actualizează imediat
 câmpul și glisorul de buget la costul complet al acelui cod. La Joker, codul 34 are nouă variante
 și costă 63,50 lei cu taxa inclusă. Dimensiunea urnei a doua nu schimbă bugetul. Numerele de jucat apar după validarea istorică.
+Numerele din „Pool recomandat” apar cu verde, sus în formular, lângă joc, codul LR, cost și data tragerii. La Joker, bila de pe bilet apare separat sub Urna 2. La redeschidere, formularul citește din registrul prospectiv ultima recomandare salvată care are validare walk-forward.
 Ultima recomandare generată rămâne vizibilă când se schimbă Auto sau bifele. Biletul afișat se înlocuiește
 după validarea și înregistrarea noii recomandări. Suma introdusă este orientativă. Pentru fiecare joc, recomandarea alege o singură zonă cu acel cod LR al cărui cost total (variantele și taxa unui bilet) este cel mai apropiat de sumă. Dacă două costuri sunt la aceeași distanță, se alege costul mai mic. Re-Bench, validarea walk-forward și generarea folosesc aceeași schemă integrală. La 5/40, pentru 500 lei se alege codul 26, cu 12 numere și 113 variante, la 565,50 lei cu taxă. Comparațiile istorice ale portofoliilor cu plafon strict își păstrează regula de cost.
 

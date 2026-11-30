@@ -7,6 +7,7 @@ import json
 from collections import Counter
 from datetime import date, datetime
 from math import comb, isfinite
+import sqlite3
 
 from nicegui import run, ui
 
@@ -18,6 +19,7 @@ from covering.lr_pool_budget import positional_recipe
 from covering.lr_pool_ranking import LR_RESTRICTED_RANGE
 from covering.lr_refinement_status import merge_refinements, refinement_complete
 from loto_enterprise.core.lr_budget_forecast import budget_plan_scheme, playable_plan_order, recommend_playable_games
+from loto_enterprise.core.lr_prospective import latest_validated_recommendations
 from loto_enterprise.core.lr_range_analysis import RANGES, compare_budget_ranges
 from loto_enterprise.core.lotteries import games_for_country
 from loto_enterprise.core.lr_ticket_experts import ONLINE_TICKET_EXPERTS
@@ -27,6 +29,7 @@ from ui_lr_rebench import lr_rebench_decisions
 from ui_shared import report_restricted_range
 
 
+_LATEST_POOLS = "_lr_latest_recommendation_pools"
 _OBJECTIVES = {FOUR_PLUS: "4+ pe o variantă", ANY_PRIZE: "Orice premiu"}
 LR_RESTRICTED_BASE = f"{LR_RESTRICTED_RANGE[0]}–{LR_RESTRICTED_RANGE[1]}"
 LR_RESTRICTED_LABEL = f"Pool restrâns între {LR_RESTRICTED_RANGE[0]} și {LR_RESTRICTED_RANGE[1]}"
@@ -133,6 +136,41 @@ def _ticket_rows(plan):
         for ticket_number, ticket in enumerate(plan["tickets"], start=1)
         for zone, area in enumerate(ticket)
     ]
+
+
+def _show_recommended_pools(records, game_names):
+    ui.label("Pool recomandat").props('role="heading" aria-level="3"').classes(
+        "lr-pool-heading text-h6 text-weight-bold"
+    )
+    for record in records:
+        target = date.fromisoformat(record["target_day"])
+        draw = f"Tragerea din {target:%d.%m.%Y}"
+        if target < date.today():
+            draw += " · tragere trecută"
+        tickets = record["tickets"]
+        price = record.get("price_bani")
+        title = f"{game_names[record['game']]} · {_recommended_codes(tickets)}"
+        if price is not None:
+            title += f" · {_price(price)} cu taxă"
+        with ui.column().classes("w-full gap-1"):
+            ui.label(title).classes("text-subtitle2 text-weight-bold")
+            ui.label(draw).classes("text-caption")
+            multiple_zones = sum(map(len, tickets)) > 1
+            for number, ticket in enumerate(tickets, start=1):
+                for zone, area in enumerate(ticket):
+                    if multiple_zones:
+                        ui.label(f"Bilet {number} · Zona {chr(ord('A') + zone)} · Cod LR {area['code']}").classes(
+                            "text-caption"
+                        )
+                    with ui.row().classes("w-full items-center gap-2").props('role="group" aria-label="Numere principale"'):
+                        if record["game"] == "joker":
+                            ui.label("Urna 1").classes("text-caption")
+                        for ball in area["numbers"]:
+                            ui.label(str(ball)).classes("lr-pool-ball")
+                    if joker := area.get("joker"):
+                        with ui.row().classes("items-center gap-2").props('role="group" aria-label="Urna 2 pe bilet"'):
+                            ui.label("Urna 2 · pe bilet").classes("text-caption")
+                            ui.label(str(joker)).classes("lr-pool-ball")
 
 
 def _show_ticket_numbers(plan, rows):
@@ -384,7 +422,7 @@ def _responsive_table(fields, rows, *, row_key="base", page_size=0, label=None):
     if label:
         table.props(f'aria-label="{label}"')
     table.add_slot("body-cell", """
-        <q-td :props="props" :class="{'lr-ticket-numbers': props.col.name === 'numbers'}">
+        <q-td :props="props" :class="{'lr-ticket-numbers': ['numbers', 'joker'].includes(props.col.name)}">
             <span class="lt-sm lr-range-cell-label">{{ props.col.label }}</span>
             <span>{{ props.value }}</span>
         </q-td>
@@ -759,13 +797,22 @@ def lr_budget_panel(
     initial_inverse=False, initial_restricted=False, on_method_change=None,
     base_choices=None, on_base_change=None, initial_fixed_share=False, on_fixed_share_change=None,
     on_generation_ready=None, budget_entry=None, on_request_recommendation=None,
-    initial_auto_options=False, on_auto_options_change=None,
+    initial_auto_options=False, on_auto_options_change=None, recommendation_state=None,
 ):
     ui.add_css("""
         .lr-range-table .q-table th { white-space: normal; }
         .lr-pool-heading { color: #166534; }
         body.body--dark .lr-pool-heading { color: #86efac; }
-        .lr-ticket-table .lr-ticket-numbers { font-weight: 650; font-variant-numeric: tabular-nums; }
+        .lr-pool-ball {
+            border-radius: 9999px; min-width: 2.25rem; padding: .25rem .45rem;
+            text-align: center; font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums;
+            color: #14532d; background-color: #dcfce7;
+        }
+        body.body--dark .lr-pool-ball { color: #bbf7d0; background-color: #14532d; }
+        .lr-ticket-table .lr-ticket-numbers span:last-child {
+            color: #166534; font-weight: 700; font-variant-numeric: tabular-nums;
+        }
+        body.body--dark .lr-ticket-table .lr-ticket-numbers span:last-child { color: #86efac; }
         .lr-recommendation-form .q-toggle.disabled { filter: grayscale(1); }
         @media (max-width: 599.98px) {
             .lr-range-table .q-table, .lr-range-table .q-table tbody,
@@ -794,6 +841,9 @@ def lr_budget_panel(
         initial_game = "all"
     with ui.card().props("flat bordered").classes("lr-recommendation-form w-full min-w-0 gap-3"):
         ui.label("Recomandare de bilete LR").classes("text-h6 text-weight-bold")
+        pool_summary = ui.column().classes("w-full min-w-0 gap-2 empty:hidden").props(
+            'id="lr-recommended-pools" role="region" aria-label="Pool recomandat" aria-live="polite"'
+        )
         ui.label("Pentru fiecare joc se alege un singur cod LR, cu prețul total cel mai apropiat de suma introdusă. "
                  "Prețul poate depăși suma. La distanțe egale se alege codul mai ieftin.").classes("text-caption")
         with ui.row().classes("w-full items-end gap-x-6 gap-y-2"):
@@ -950,6 +1000,29 @@ def lr_budget_panel(
                     clear_confirmation()
 
             return release
+
+        shown_pools = None
+
+        def show_pools(records):
+            nonlocal shown_pools
+            if records is shown_pools or pool_summary.is_deleted:
+                return
+            pool_summary.clear()
+            if records:
+                with pool_summary:
+                    _show_recommended_pools(records, game_options)
+            shown_pools = records
+
+        async def refresh_saved_pools():
+            if _LATEST_POOLS not in recommendation_state:
+                try:
+                    saved = await run.io_bound(latest_validated_recommendations)
+                except (OSError, ValueError, sqlite3.Error):
+                    logging.getLogger(__name__).exception("Citire recomandare LR salvată")
+                    saved = []
+                # A new generation can finish while this read is in flight.
+                recommendation_state.setdefault(_LATEST_POOLS, saved)
+            show_pools(recommendation_state[_LATEST_POOLS])
 
         def show_status(message):
             output.clear()
@@ -1210,6 +1283,15 @@ def lr_budget_panel(
                 if not still_current():
                     return False
                 confirmed = ready and not errors and {entry["game"] for entry in registered} == set(profiles)
+                if confirmed and recommendation_state is not None:
+                    plans_by_game = {plan["game"]: plan for plan in plans}
+                    pools = [
+                        {**entry, "tickets": plans_by_game[entry["game"]]["tickets"],
+                         "price_bani": plans_by_game[entry["game"]]["price_bani"]}
+                        for entry in registered
+                    ]
+                    recommendation_state[_LATEST_POOLS] = pools
+                    show_pools(pools)
                 if not output.is_deleted:
                     settings = jobs[0][2]
                     if confirmed or on_request_recommendation is None:
@@ -1248,6 +1330,8 @@ def lr_budget_panel(
 
         if on_generation_ready is not None:
             on_generation_ready(generate_after_rebench)
+        if recommendation_state is not None:
+            ui.timer(0.5, refresh_saved_pools)
         panel.on_value_change(refresh)
         on_budget_click(generate, on_request_recommendation or generate_and_register, slider, budget_entry)
         if auto_options is not None:

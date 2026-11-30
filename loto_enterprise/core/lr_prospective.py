@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from functools import lru_cache
@@ -859,6 +859,27 @@ def append_official_draws(draws, *, archive_sha256, registry_path=None, observed
                                (prediction_id, legacy_id, next(iter(revisions))))
         db.commit()
     return written
+
+
+def latest_validated_recommendations(*, registry_path=None):
+    """Read the latest saved batch with walk-forward evidence, without migrating the registry."""
+    path = _location(registry_path)
+    if not path.is_file():
+        return []
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        rows = db.execute("""
+            WITH latest AS (
+                SELECT json_extract(payload, '$.captured_at') AS captured_at
+                FROM predictions
+                WHERE json_type(payload, '$.walk_forward') = 'object'
+                ORDER BY rowid DESC LIMIT 1
+            )
+            SELECT payload FROM predictions, latest
+            WHERE json_extract(payload, '$.captured_at') = latest.captured_at
+                AND json_type(payload, '$.walk_forward') = 'object'
+            ORDER BY predictions.rowid
+        """)
+        return [json.loads(row[0]) for row in rows]
 
 
 def read_prospective_report(*, registry_path=None, include_audit=False):

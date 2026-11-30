@@ -5225,6 +5225,7 @@ def main_page() -> None:
                 ),
                 on_game_change=lambda game: change_lr_choices(lr_budget_game=game),
                 base_choices=lr_choices["base_choices"], on_base_change=show_lr_scope,
+                recommendation_state=STATE,
             )
             lr_rebench_panel(lambda game: budget_forecast_inputs(game)["histories"].get(game))
             lr_walk_forward_panel(
