@@ -1,5 +1,9 @@
 """A typed budget keeps the nearest official zone unless a portfolio strictly dominates it."""
 
+import numpy as np
+import pandas as pd
+import pytest
+
 from covering.lr_budget import (
     CERTIFIED_PORTFOLIO_MODE, FOUR_PLUS, SINGLE_SCHEME_MODE, recommend_games, scoring_width,
     selects_official_layout, single_scheme_mode,
@@ -82,6 +86,90 @@ def test_played_portfolio_matches_the_typed_price():
     assert expanded.price_bani == plan["price_bani"]
     assert expanded.price_bani <= plan["budget_bani"]
     assert scoring_width(played) == width
+
+
+def _history(rows, draw_size, maximum, bonus=False):
+    rng = np.random.default_rng(171)
+    frame = pd.DataFrame(
+        [rng.choice(range(1, maximum + 1), draw_size, replace=False) for _ in range(rows)],
+        columns=[f"n{i + 1}" for i in range(draw_size)],
+    )
+    frame["date"] = pd.date_range("2024-01-01", periods=rows).strftime("%d-%m-%Y")
+    if bonus:
+        frame["joker"] = rng.integers(1, 21, rows)
+    return frame
+
+
+def test_walk_forward_places_the_certified_width():
+    from loto_enterprise.core.lr_walk_forward import validate_lr_walk_forward
+
+    report = validate_lr_walk_forward(
+        "6/49", ("fixture.csv", _history(24, 6, 49)), budget_lei=300, objective=FOUR_PLUS, scheme=57,
+        inverse=False, restricted=False, dynamic=True, lookback=100, hit_target=4, joker_size=5,
+        depth=20, budget_mode=CERTIFIED_PORTFOLIO_MODE,
+    )
+    assert report["price_bani"] == 29650
+    played = [draw for draw in report["draws"] if "error" not in draw]
+    assert played
+    assert all(len(draw["pool"]) == 22 for draw in played)
+    assert all(_zone_codes(draw["tickets"]) == (49, 57) for draw in played)
+
+
+def test_walk_forward_places_every_certified_joker_zone():
+    from loto_enterprise.core.lr_walk_forward import validate_lr_walk_forward
+
+    report = validate_lr_walk_forward(
+        "joker", ("fixture.csv", _history(24, 5, 45, bonus=True)), budget_lei=125, objective=FOUR_PLUS,
+        scheme=35, inverse=False, restricted=False, dynamic=True, lookback=100, hit_target=4, joker_size=1,
+        depth=20, budget_mode=CERTIFIED_PORTFOLIO_MODE,
+    )
+    played = [draw for draw in report["draws"] if "error" not in draw]
+    assert played
+    assert all(len(draw["pool"]) == 23 and len(draw["jokers"]) == 3 for draw in played)
+    assert all(_zone_codes(draw["tickets"]) == (35, 35, 45) for draw in played)
+
+
+def test_auto_keeps_and_checks_the_certified_portfolio(monkeypatch):
+    from loto_enterprise.core import lr_auto_choices as auto
+
+    frame = _history(40, 6, 49)
+    _source, _depth, labels, _start = auto._selection_history("6/49", frame, 30)
+    plan, = recommend_games(300, FOUR_PLUS, "6/49", single_scheme=True)
+    seen = []
+
+    def fake(_game, _source, **kwargs):
+        seen.append(kwargs["budget_mode"])
+        return {
+            "budget_mode": kwargs["budget_mode"],
+            "portfolio_refinement": {"complete": True},
+            "draws": [{
+                "date": day, "objective_hit": True, "paid_variants": plan["variants"],
+                "price_bani": plan["price_bani"], "tickets": plan["tickets"],
+            } for day in labels],
+        }
+
+    monkeypatch.setattr(auto, "validate_lr_walk_forward", fake)
+    options = {
+        "budget_lei": 300, "objective": FOUR_PLUS, "scheme": 57, "dynamic": True,
+        "lookback": 100, "hit_target": 4, "joker_size": 5, "budget_mode": CERTIFIED_PORTFOLIO_MODE,
+    }
+    result = auto.select_lr_auto_choices("6/49", frame, options, depth=30)
+    assert seen and set(seen) == {CERTIFIED_PORTFOLIO_MODE}
+    assert result["hits"] == len(labels)
+
+    def wrong(_game, _source, **kwargs):
+        draws = fake(_game, _source, **kwargs)["draws"]
+        draws[0] = {**draws[0], "tickets": [[{"code": 50}]], "price_bani": 24050}
+        return {"budget_mode": CERTIFIED_PORTFOLIO_MODE, "portfolio_refinement": {"complete": True}, "draws": draws}
+
+    monkeypatch.setattr(auto, "validate_lr_walk_forward", wrong)
+    with pytest.raises(ValueError) as rejected:
+        auto.select_lr_auto_choices("6/49", frame, options, depth=30)
+    assert "Biletul evaluat diferă de portofoliul certificat" in str(rejected.value)
+
+
+def _zone_codes(tickets):
+    return tuple(zone["code"] for ticket in tickets for zone in ticket)
 
 
 def test_official_layout_modes():
