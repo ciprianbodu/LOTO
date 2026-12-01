@@ -703,9 +703,14 @@ def restrict_to_pool(plan, objective, pool, jokers=(), *, time_limit_s=None, can
         zones = tuple((z.code, z.positions, z.variants) for z in options)
 
     width = min(len(pool), MAX_EXACT_POOL)
+    explicit_slots = None
+    if template_fits and jokers and all(
+        type(z.get("joker")) is int and 1 <= z["joker"] <= len(jokers) for z in template
+    ):
+        explicit_slots = tuple(z["joker"] - 1 for z in template)
     if not zones or max(max(positions) for _, positions, _ in zones) >= width:
         selected = tuple(
-            (code, positions, count, i % len(jokers) if jokers else None)
+            (code, positions, count, (explicit_slots[i] if explicit_slots is not None else i % len(jokers)) if jokers else None)
             for i, (code, positions, count) in enumerate(zones)
         )
         report = {"certificate": "proven_bound" if attained == upper else "feasible"}
@@ -724,6 +729,8 @@ def restrict_to_pool(plan, objective, pool, jokers=(), *, time_limit_s=None, can
             if time_limit_s is not None:
                 deadline = monotonic() + seconds
             selected, attained, price, report = _refine_layout(*args, seconds, cancelled)
+        if explicit_slots is not None and not use_bonus and tuple((c, p, v) for c, p, v, _ in selected) == zones:
+            selected = tuple((c, p, v, explicit_slots[i]) for i, (c, p, v, _) in enumerate(selected))
 
         if (attained != upper and width == len(pool) and selected and not search_issues(report)
                 and "protected_numerators" in report):

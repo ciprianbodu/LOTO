@@ -6,9 +6,10 @@ from pathlib import Path
 import pandas as pd
 
 from covering.lr_budget import (
-    CERTIFIED_PORTFOLIO_MODE, SINGLE_SCHEME_MODE, budget_in_bani, nearest_single_scheme, recommend_games,
-    selects_official_layout, single_scheme_mode,
+    CERTIFIED_PORTFOLIO_MODE, SINGLE_SCHEME_MODE, budget_in_bani, nearest_single_scheme, played_joker_slots,
+    recommend_games, scoring_width, selects_official_layout, single_scheme_mode,
 )
+from covering.lr_pool_budget import positional_recipe
 from covering.lr_pool_ranking import LR_RESTRICTED_RANGE
 from loto_enterprise.benchmark.lr_budget_scoring import MIN_PORTFOLIO_DAYS
 from loto_enterprise.benchmark.lr_hypotheses import _cancellation
@@ -103,8 +104,14 @@ def select_lr_auto_choices(game_id, history, options, *, depth, replay_policy="f
     if single_scheme_mode(mode):
         expected = nearest_single_scheme(require_lottery(game_id, "RO"), amount_bani)
     elif mode == CERTIFIED_PORTFOLIO_MODE:
+        lot = require_lottery(game_id, "RO")
         plan, = recommend_games(shared["budget_lei"], shared["objective"], game_id, single_scheme=True)
-        portfolio = (plan["price_bani"], _zone_codes(plan["tickets"]))
+        width = scoring_width(plan)
+        slots = played_joker_slots(plan, shared["joker_size"]) if lot.geo.second else 0
+        placed = positional_recipe(plan, width, slots).place(
+            range(1, width + 1), range(1, slots + 1) if slots else (),
+        )
+        portfolio = (placed["price_bani"], _zone_codes(placed["tickets"]))
     candidates = []
     winner = None
     if progress_cb:

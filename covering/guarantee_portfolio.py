@@ -27,6 +27,7 @@ wheel-ului livrat (`_padded`), apoi se certifică.
 from __future__ import annotations
 
 from functools import lru_cache
+from itertools import combinations
 
 from covering.anneal_hits import MIN_THRESHOLD, _certify
 from covering.probability import wheel_hit_probabilities
@@ -55,6 +56,74 @@ def _canonical_candidate(
 def applies(v: int, pick: int, guarantee: int, budget: int) -> bool:
     """Ramura se aplică: garanția egală cu biletul, plafon, pool mic."""
     return int(guarantee) >= int(pick) >= 4 and 1 <= int(budget) and int(pick) < int(v) <= MAX_POOL
+
+
+@lru_cache(maxsize=64)
+def _greedy_padded_positions(
+    v: int,
+    pick: int,
+    lower: int,
+    budget: int,
+    draw_n: int,
+    base: tuple[tuple[int, ...], ...],
+) -> tuple[tuple[int, ...], ...]:
+    """Deterministically pad positional blocks up to budget by maximizing uncovered subsets."""
+    have = {tuple(sorted(b)) for b in base}
+    out = [tuple(sorted(b)) for b in base]
+    if len(out) >= budget or v > 16:
+        return tuple(out[:budget])
+    all_blocks = [tuple(b) for b in combinations(range(1, v + 1), pick) if tuple(b) not in have]
+    if not all_blocks:
+        return tuple(out)
+    if lower + 1 < pick:
+        sub = lower + 1
+        targets = {s: 1 << i for i, s in enumerate(combinations(range(1, v + 1), sub))}
+        ceiling = len(tuple(combinations(range(pick), sub)))
+        covered = 0
+        for b in out:
+            for s in combinations(b, sub):
+                covered |= targets[s]
+        masks = [sum(targets[s] for s in combinations(b, sub)) for b in all_blocks]
+    elif lower + 1 == pick < draw_n <= v:
+        # Each pick-block covers every draw_n-subset of 1..v that contains it.
+        supers = list(combinations(range(1, v + 1), draw_n))
+        covered = 0
+        by_block: dict[tuple[int, ...], int] = {}
+        for i, sup in enumerate(supers):
+            bit = 1 << i
+            is_cov = False
+            for sub_block in combinations(sup, pick):
+                if sub_block in have:
+                    is_cov = True
+                else:
+                    by_block[sub_block] = by_block.get(sub_block, 0) | bit
+            if is_cov:
+                covered |= bit
+        ceiling = v - pick
+        masks = [by_block.get(b, 0) for b in all_blocks]
+    else:
+        return tuple(out)
+
+    used = [False] * len(all_blocks)
+    while len(out) < budget:
+        best_idx = -1
+        best_gain = -1
+        inv_cov = ~covered
+        for idx, m in enumerate(masks):
+            if used[idx]:
+                continue
+            gain = (m & inv_cov).bit_count()
+            if gain > best_gain:
+                best_gain = gain
+                best_idx = idx
+                if gain == ceiling:
+                    break
+        if best_idx < 0:
+            break
+        used[best_idx] = True
+        out.append(all_blocks[best_idx])
+        covered |= masks[best_idx]
+    return tuple(out)
 
 
 def _padded(candidate: list[list[int]], tickets: list[list[int]]) -> list[list[int]]:
@@ -107,14 +176,28 @@ def improve_with_lower_guarantees(ordered_pool, wheel, guarantee: int, draw_n: i
         positions = _canonical_candidate(
             v, pick, lower, len(tickets), int(draw_n), int(max_num), sources
         )
-        candidate = _padded([sorted(pool[p - 1] for p in block) for block in positions], tickets)
-        why, _gain, _cov = _certify(pool, tickets, candidate, int(guarantee), int(draw_n), int(max_num))
-        if why:
-            continue
-        p = wheel_hit_probabilities(pool, candidate, int(draw_n), int(max_num))["ticket"]
-        key = tuple(p[t] for t in order)
-        if best_key is None or key > best_key:
-            best, best_key, best_source = candidate, key, lower
+        from covering.lr_schemes import lr_candidates
+
+        trials = [_padded([sorted(pool[p - 1] for p in block) for block in positions], tickets)]
+        if (
+            lower >= 4
+            and len(positions) < len(tickets)
+            and v <= 16
+            and not lr_candidates(v, pick, len(tickets))
+        ):
+            greedy_pos = _greedy_padded_positions(
+                v, pick, lower, len(tickets), int(draw_n), positions
+            )
+            if len(greedy_pos) == len(tickets):
+                trials.append([sorted(pool[p - 1] for p in block) for block in greedy_pos])
+        for candidate in trials:
+            why, _gain, _cov = _certify(pool, tickets, candidate, int(guarantee), int(draw_n), int(max_num))
+            if why:
+                continue
+            p = wheel_hit_probabilities(pool, candidate, int(draw_n), int(max_num))["ticket"]
+            key = tuple(p[t] for t in order)
+            if best_key is None or key > best_key:
+                best, best_key, best_source = candidate, key, lower
     if best is None:
         audit["reason"] = "no certified candidate"
         return wheel, audit

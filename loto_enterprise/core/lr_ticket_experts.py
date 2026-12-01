@@ -343,6 +343,11 @@ def online_ticket_forecast(
     width = scoring_width(plan)
     if maximum:
         joker_size = played_joker_slots(plan, joker_size)
+        if joker_size > available:
+            raise ValueError(
+                f"Fixed Share: portofoliul cere {joker_size} bile în Urna 2 Joker, "
+                f"dar rămân {available} eligibile în acest mod."
+            )
     if recipe is None or not recipe.matches(plan, width, joker_size):
         recipe = positional_recipe(plan, width, joker_size)
     semantics = lr_semantics(lot, scheme, 4, layout=plan)

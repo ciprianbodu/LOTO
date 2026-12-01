@@ -76,6 +76,11 @@ def _ticket_validation(plan, result, *, auto_job=None):
                 or plan["budget_bani"] != budget_in_bani(settings["budget_lei"])
                 or plan["price_bani"] != result.get("price_bani") or plan["variants"] != result.get("variants")):
             raise ValueError(f"Codul, costul sau numărul de variante pentru {game} diferă între validare și bilet.")
+    elif plan.get("budget_mode") == CERTIFIED_PORTFOLIO_MODE:
+        if (result.get("scheme_code") != settings.get("scheme")
+                or plan["budget_bani"] != budget_in_bani(settings["budget_lei"])
+                or plan["price_bani"] != result.get("price_bani") or plan["variants"] != result.get("variants")):
+            raise ValueError(f"Portofoliul, costul sau numărul de variante pentru {game} diferă între validare și bilet.")
     uses_range = auto_job is not None or ("restricted" in settings and settings["restricted"] is not False)
     bounds = report_restricted_range(settings, result)
     actual_bounds = plan["forecast"].get("number_range")
@@ -83,7 +88,7 @@ def _ticket_validation(plan, result, *, auto_job=None):
             or (settings.get("restricted") and actual_bounds not in (LR_RESTRICTED_RANGE, list(LR_RESTRICTED_RANGE)))):
         raise ValueError(f"Intervalul validării pentru {game} diferă de intervalul biletului solicitat.")
     evidence = {key: result[key] for key in ("game", "source", "settings", "scheme_code", "history_hash", "summary")}
-    if plan.get("budget_mode") == SINGLE_SCHEME_MODE:
+    if selects_official_layout(plan.get("budget_mode")):
         evidence.update(price_bani=result["price_bani"], variants=result["variants"])
     if auto_job is not None:
         compared = auto_job["auto_options_result"]

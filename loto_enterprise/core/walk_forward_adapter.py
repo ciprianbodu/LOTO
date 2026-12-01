@@ -489,18 +489,31 @@ def _wheel_sig(
             # completat până la plafon, nu respins pentru că are mai puține bilete.
             lower = ""
             if g >= pick:
+                from covering.designs import complete_design_size
+
                 candidates = [
                     _wheel_sig(pool_size, game_type, t, None, cap, method_override="hitcover",
                                _final_refinement=False)
                     for t in range(pick - 1, 2, -1)
                 ]
+                if (
+                    int(pool_size) <= 16
+                    and cap > 0
+                    and any(
+                        (sz := complete_design_size(int(pool_size), pick, t)) is not None and sz < cap
+                        for t in range(pick - 1, 3, -1)
+                    )
+                ):
+                    candidates.append("gp-greedy-pad1")
                 lower = f"|lg2:{_sources_digest(*candidates)}"
             # `lr<amprenta>`: schema redusă LR cu exact `cap` variante pe acest
             # pool (`covering_designs/lr/`), adoptată numai certificată.
-            from covering.lr_schemes import lr_scheme_signature
+            from covering.lr_schemes import lr_scheme_signature, padded_lr_signature
 
             scheme = lr_scheme_signature(int(pool_size), pick, cap) if cap > 0 else None
             lower += f"|lr{scheme}" if scheme else ""
+            padded_lr = padded_lr_signature(int(pool_size), pick, cap) if cap > 0 and not scheme else None
+            lower += f"|plr{padded_lr}" if padded_lr else ""
             if cap >= 65:
                 # `bd<amprenta>`: designul cu buget precalculat
                 # (`covering_designs/budget/`) când există pentru acest buget.

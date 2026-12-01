@@ -1,8 +1,9 @@
 """Eligibility of the last, exactly certified budget-wheel profile search.
 
-Only generic 6/49 wheels are affected. The small bound keeps cold searches
-short; fixed-size official LR candidates retain their ordered official rows.
-The same predicate scopes the walk-forward and worker cache revision.
+Covers classical budget wheels (2..64 tickets) across registered 5- and 6-pick
+geometries. The small bound keeps cold searches short; fixed-size official LR
+candidates and legacy pool-16 6/49 cache keys remain untouched. The same
+predicate scopes the walk-forward and worker cache revision.
 """
 from __future__ import annotations
 
@@ -20,10 +21,15 @@ def final_profile_applies(v, pick, guarantee, max_variants=0, condition=None,
         cond = guarantee if condition is None else int(condition)
     except (TypeError, ValueError, OverflowError):
         return False
+    max_v = 15 if pick == 6 else 16
+    valid_geometry = (
+        (pick == 6 and draws == 6 and universe in (45, 49))
+        or (pick == 5 and draws in (5, 6) and universe in (40, 45, 50))
+    )
     if not (
         str(method or "").strip().lower() == "hitcover"
-        and pick == draws == 6 and universe == 49
-        and 6 < v <= 12 and 3 <= guarantee <= pick
+        and valid_geometry
+        and pick < v <= max_v and 3 <= guarantee <= pick
         and cond == guarantee and 2 <= cap <= 64
     ):
         return False

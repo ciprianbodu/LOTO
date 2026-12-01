@@ -179,3 +179,77 @@ def test_official_layout_modes():
     assert selects_official_layout(None) is False
     assert selects_official_layout(SINGLE_SCHEME_MODE) is True
     assert selects_official_layout(CERTIFIED_PORTFOLIO_MODE) is True
+
+
+@pytest.mark.parametrize(
+    ("game", "amount", "expected_codes", "min_gain_4plus"),
+    [
+        ("6/49", 350, [49, 57], 404541),
+        ("6/49", 650, [49, 56], 404541),
+        ("6/49", 1100, [56, 56], 500016),
+        ("6/49", 1500, [57, 58], 609906),
+        ("5/40", 425, [15, 15, 25], 186200),
+        ("5/40", 600, [18, 25], 246960),
+        ("5/40", 900, [25, 26], 358050),
+        ("5/40", 3000, [16, 46], 793380),
+        ("joker", 171, [35, 35, 35, 35], 4516),
+        ("joker", 225, [24, 35, 35, 35], 6089),
+        ("joker", 300, [24, 24, 24], 8106),
+        ("joker", 400, [14, 24, 45], 10296),
+        ("joker", 500, [13, 35, 35, 45], 12504),
+        ("joker", 1000, [12, 15], 23495),
+        ("joker", 1200, [12, 23], 26895),
+    ],
+)
+def test_constrained_certified_portfolios_dominate_across_all_thresholds(
+    game, amount, expected_codes, min_gain_4plus
+):
+    from covering.lr_budget import _exact_portfolio_aux, nearest_single_scheme
+    from covering.lr_schemes import _joker_prize_counts, scheme_numerators
+    from loto_enterprise.core.lotteries import require_lottery
+
+    lot = require_lottery(game, "RO")
+    near_scheme, _ = nearest_single_scheme(lot, amount * 100)
+    baseline = scheme_numerators(near_scheme)
+    plan, = recommend_games(amount, FOUR_PLUS, game, single_scheme=True)
+    assert plan["budget_mode"] == CERTIFIED_PORTFOLIO_MODE
+    assert _codes(plan) == expected_codes
+    assert plan["price_bani"] <= amount * 100
+    assert scoring_width(plan) <= 24
+    tails = _tails(game, expected_codes)
+    assert plan["attained"] == tails[4] == min_gain_4plus > baseline[4]
+    for threshold, value in tails.items():
+        assert value >= baseline[threshold]
+    pools_key = tuple(tuple(z["numbers"]) for t in plan["tickets"] for z in t)
+    three_plus, joker_any, joker_2j = _exact_portfolio_aux(game, tuple(expected_codes), pools_key)
+    assert three_plus >= baseline[3]
+    if lot.geo.second:
+        _, base_any, base_2j = _joker_prize_counts(near_scheme)
+        assert joker_any >= base_any and joker_2j >= base_2j
+
+
+def test_joker_urna2_ranks_prioritize_larger_zones_and_survive_placement():
+    from covering.lr_budget import _certified_candidates
+
+    # Find a candidate where a later zone has more variants than an earlier zone (e.g. [15, 25, 45], width 24).
+    unequal = next(
+        item for item in _certified_candidates("joker")
+        if item["codes_key"] == (15, 25, 45)
+    )
+    # Cod 25 (30 variants) > Cod 15 (22 variants) > Cod 45 (5 variants) -> ranks [2, 1, 3].
+    assert unequal["joker_numbers"] == [2, 1, 3]
+    plan = {
+        "game": "joker", "game_name": "Joker", "objective": FOUR_PLUS,
+        "budget_bani": unequal["price_bani"], "budget_mode": CERTIFIED_PORTFOLIO_MODE,
+        "played_width": unequal["width"], "catalog_joker_slots": 3,
+        "price_bani": unequal["price_bani"], "variants": unequal["variants"],
+        "attained": unequal["attained"], "denominator": unequal["denominator"],
+        "upper": None, "optimal": False, "anchor_size": unequal["anchor_size"],
+        "tickets": [[
+            {"code": c, "pool_size": len(p), "numbers": list(p), "joker": j}
+            for c, p, j in zip(unequal["codes"], unequal["example_pools"], unequal["joker_numbers"], strict=True)
+        ]],
+    }
+    placed = positional_recipe(plan, unequal["width"], 3).place(range(1, unequal["width"] + 1), [19, 7, 3])
+    zones = [z for t in placed["tickets"] for z in t]
+    assert [z["joker"] for z in zones] == [7, 19, 3]
