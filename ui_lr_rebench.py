@@ -19,7 +19,7 @@ from nicegui import run, ui
 from covering.lr_pool_ranking import LR_MAX_CONSECUTIVE_RUN, LR_RESTRICTED_RANGE
 from covering.lr_refinement_status import merge_refinements, refinement_complete
 from loto_enterprise.core.ro_text import lei_text
-from covering.lr_budget import SINGLE_SCHEME_MODE, recommend_games
+from covering.lr_budget import CERTIFIED_PORTFOLIO_MODE, SINGLE_SCHEME_MODE, recommend_games
 from covering.lr_selection import resolve_lr_scheme
 from loto_enterprise.benchmark.lr_hypotheses import benchmark_lr_hypotheses
 from loto_enterprise.benchmark.lr_provenance import lr_semantics
@@ -142,7 +142,8 @@ def _compact_profile(entry, finished_at):
         return None
     if not isinstance(settings, dict) or not all(key in settings for key in _PROFILE_SETTINGS):
         return None
-    if settings.get("budget_mode") != result.get("budget_mode") or result.get("budget_mode") not in (None, SINGLE_SCHEME_MODE):
+    if settings.get("budget_mode") != result.get("budget_mode") or result.get("budget_mode") not in (
+            None, SINGLE_SCHEME_MODE, CERTIFIED_PORTFOLIO_MODE):
         return None
     if (any(type(settings[key]) is not bool for key in ("inverse", "restricted", "dynamic"))
             or type(settings["lookback"]) not in (int, float)
@@ -362,7 +363,8 @@ def reusable_lr_profiles(jobs):
 
     reusable = {}
     for game, source, options in jobs:
-        if source is None or options.get("auto_budget") or options.get("budget_mode") != SINGLE_SCHEME_MODE:
+        if source is None or options.get("auto_budget") or options.get("budget_mode") not in (
+                SINGLE_SCHEME_MODE, CERTIFIED_PORTFOLIO_MODE):
             continue
         try:
             matches = [p for p in saved.get(game, ()) if p["source"] == source[0] and _matches_request(p, options)]
@@ -379,9 +381,12 @@ def reusable_lr_profiles(jobs):
                     profile["settings"]["auto_options_result"], len(training[1]), labels, validation_start)]
             if not matches:
                 continue
+            from covering.lr_budget import played_joker_slots, scoring_width
+
             scheme = resolve_lr_scheme(lot.geometry, options["scheme"])
             layout, = recommend_games(options["budget_lei"], options["objective"], game, single_scheme=True)
-            recipe = positional_recipe(layout, scheme.n, options["joker_size"] if lot.geo.second else 0)
+            slots = played_joker_slots(layout, options["joker_size"]) if lot.geo.second else 0
+            recipe = positional_recipe(layout, scoring_width(layout), slots)
             for profile in matches:
                 settings = profile["settings"]
                 if _rebench_candidates([profile], lot, scheme, LR_RESTRICTED_RANGE if settings["restricted"] else None,
@@ -765,7 +770,7 @@ def _report_compatibility(entry, source_for):
             return "Raport istoric. Extragerile disponibile s-au schimbat. Rulează din nou Re-Bench pentru istoricul actual."
     layout = None
     if settings.get("budget_lei") is not None:
-        if settings.get("budget_mode") != SINGLE_SCHEME_MODE:
+        if settings.get("budget_mode") not in (SINGLE_SCHEME_MODE, CERTIFIED_PORTFOLIO_MODE):
             return "Raport istoric cu plafon de cost. Reia Re-Bench pentru recomandarea cu un singur cod."
         layout, = recommend_games(settings["budget_lei"], settings["objective"], lot.game_id, single_scheme=True)
     signature = lr_semantics(lot, resolve_lr_scheme(lot.geometry, settings["scheme"]), settings["hit_target"], layout=layout)

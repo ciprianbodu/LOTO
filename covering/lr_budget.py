@@ -17,12 +17,25 @@ DEFAULT_BUDGET_LEI = 200
 FOUR_PLUS = "four_plus"
 ANY_PRIZE = "any_prize"
 SINGLE_SCHEME_MODE = "nearest_single_scheme"
+# Several official zones, adopted only when every protected threshold is at
+# least as high as the nearest single zone and the typed budget still covers them.
+CERTIFIED_PORTFOLIO_MODE = "certified_portfolio"
 
 
 def single_scheme_mode(mode):
-    if mode is None:
+    """True only for the one-zone rule. A certified portfolio is a different layout."""
+    if mode is None or mode == CERTIFIED_PORTFOLIO_MODE:
         return False
     if mode != SINGLE_SCHEME_MODE:
+        raise ValueError(f"Mod de buget LR necunoscut: {mode!r}.")
+    return True
+
+
+def selects_official_layout(mode):
+    """Rebuild the recommendation shown for a typed amount, including a certified portfolio."""
+    if mode is None:
+        return False
+    if mode not in (SINGLE_SCHEME_MODE, CERTIFIED_PORTFOLIO_MODE):
         raise ValueError(f"Mod de buget LR necunoscut: {mode!r}.")
     return True
 
@@ -94,6 +107,75 @@ def budget_in_lei(bani: int) -> int | float:
     return bani // 100 if bani % 100 == 0 else bani / 100
 
 
+def scoring_width(plan) -> int:
+    """How many ranked main numbers the played official zones need."""
+    stored = plan.get("played_width")
+    if type(stored) is int and stored > 0:
+        return stored
+    from covering.lr_pool_budget import required_pool_size
+
+    if plan.get("budget_mode") == CERTIFIED_PORTFOLIO_MODE:
+        return required_pool_size(plan)
+    from loto_enterprise.core.lr_budget_forecast import budget_plan_scheme
+
+    return budget_plan_scheme(plan).n
+
+
+def played_joker_slots(plan, requested) -> int:
+    """Joker balls required by the zone labels, at least the requested pool."""
+    stored = plan.get("catalog_joker_slots")
+    if type(stored) is int:
+        if stored <= 0:
+            return 0
+        if type(requested) is not int or requested < 1:
+            requested = 1
+        return max(requested, stored)
+    labels = [
+        zone["joker"] for ticket in plan.get("tickets") or () for zone in ticket
+        if isinstance(zone.get("joker"), int) and not isinstance(zone.get("joker"), bool)
+    ]
+    if not labels:
+        return 0
+    if isinstance(requested, bool) or not isinstance(requested, int) or requested < 1:
+        requested = 1
+    return max(requested, *labels)
+
+
+def _portfolio_dominates(lot, scheme, portfolio, budget_bani) -> bool:
+    """Adopt the portfolio only when it fits the 5–40 base and no threshold from 4 falls."""
+    from covering.lr_pool_ranking import LR_RESTRICTED_RANGE, lr_pool_capacity
+    from covering.lr_portfolio import _example_pools
+    from covering.lr_schemes import scheme_numerators
+    from covering.lr_selection import resolve_lr_scheme
+
+    codes = list(portfolio.get("codes") or [])
+    if portfolio.get("price_bani", budget_bani + 1) > budget_bani or len(codes) < 2 or codes == [scheme.code]:
+        return False
+    pools = portfolio.get("example_pools") or []
+    if len(pools) != len(codes) or any(not pool for pool in pools):
+        return False
+    width = max(max(pool) for pool in pools)
+    room = min(
+        lr_pool_capacity(range(1, lot.max_n + 1)),
+        lr_pool_capacity(range(LR_RESTRICTED_RANGE[0], LR_RESTRICTED_RANGE[1] + 1)),
+    )
+    if width > room:
+        return False
+    pieces = [resolve_lr_scheme(lot.game_id, code) for code in codes]
+    shared, _ = _example_pools(pieces, lot.max_n)
+    baseline = scheme_numerators(scheme)
+    counts = {}
+    for threshold in range(4, lot.pick_n + 1):
+        # Overlap below this size makes two zones unable to reach the threshold together,
+        # so the union numerator is the sum.
+        if shared >= 2 * threshold - lot.draw_n:
+            return False
+        counts[threshold] = sum(scheme_numerators(piece)[threshold] for piece in pieces)
+    return counts[4] == portfolio.get("attained") and counts[4] > baseline[4] and all(
+        counts[threshold] >= baseline[threshold] for threshold in counts
+    )
+
+
 def recommend_games(
     budget_lei: int | float, objective: str, game_id: str | None = None, *, single_scheme=False,
 ) -> list[dict]:
@@ -115,8 +197,16 @@ def recommend_games(
 
     results = []
     for lot in games:
+        mode = None
         if single_scheme:
             plan = _single_scheme_plan(lot, budget_bani, objective)
+            mode = SINGLE_SCHEME_MODE
+            if objective == FOUR_PLUS:
+                candidate = recommend_main_hits(lot.game_id, budget_bani, threshold=4)
+                scheme, _price = nearest_single_scheme(lot, budget_bani)
+                if candidate is not None and _portfolio_dominates(lot, scheme, candidate, budget_bani):
+                    plan = candidate
+                    mode = CERTIFIED_PORTFOLIO_MODE
         elif objective == ANY_PRIZE and lot.game_id == "6/49":
             plan = recommend_649(budget_bani)
         elif objective == ANY_PRIZE and lot.game_id == "joker":
@@ -134,12 +224,17 @@ def recommend_games(
             {"code": code, "pool_size": len(numbers), "numbers": list(numbers), "joker": joker}
             for code, numbers, joker in zip(codes, plan["example_pools"], joker_numbers, strict=True)
         ]
+        played_width = max((n for zone in zones for n in zone["numbers"]), default=0)
+        catalog_joker_slots = max(
+            (zone["joker"] for zone in zones if type(zone["joker"]) is int), default=0,
+        )
         results.append({
             "game": lot.game_id,
             "game_name": lot.name,
             "objective": objective,
             "budget_bani": budget_bani,
-            **({"budget_mode": SINGLE_SCHEME_MODE} if single_scheme else {}),
+            **({"budget_mode": mode, "played_width": played_width} if mode else {}),
+            "catalog_joker_slots": catalog_joker_slots,
             "price_bani": plan["price_bani"],
             "variants": plan["variants"],
             "attained": plan["attained"],

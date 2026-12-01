@@ -50,9 +50,12 @@ def evaluate_budget_recipes(layout, scheme, lot, frame, matrix, dates, game, urn
     low, high = limits or (1, lot.max_n)
     base = range(low, min(high, lot.max_n) + 1)
     outside = set(range(1, lot.max_n + 1)).difference(base)
-    slots = joker_size if lot.geo.second else 0
-    if recipe is None or not recipe.matches(layout, scheme.n, slots):
-        recipe = positional_recipe(layout, scheme.n, slots, solver=restrict_to_pool)
+    from covering.lr_budget import played_joker_slots, scoring_width
+
+    width = scoring_width(layout)
+    slots = played_joker_slots(layout, joker_size) if lot.geo.second else 0
+    if recipe is None or not recipe.matches(layout, width, slots):
+        recipe = positional_recipe(layout, width, slots, solver=restrict_to_pool)
     references = replay_budget_portfolios(
         layout, lot, scheme, matrix, frame, origins, inverse=False, dynamic=dynamic,
         lookback=lookback, joker_size=joker_size, number_range=limits, check=check, recipe=recipe,
@@ -85,8 +88,8 @@ def evaluate_budget_recipes(layout, scheme, lot, frame, matrix, dates, game, urn
         for name, members in main_recipes.items():
             try:
                 scores, _ = _profile_scores(({"members": members}, "members"), past, cuts,
-                                           lot.max_n, blocked, scheme.n)
-                main[name] = sorted(rank_lr_pool(scores, scheme.n))
+                                           lot.max_n, blocked, width)
+                main[name] = sorted(rank_lr_pool(scores, width))
             except (ValueError, ArithmeticError):
                 main[name] = None
         bonus = {"": ()}
@@ -99,8 +102,8 @@ def evaluate_budget_recipes(layout, scheme, lot, frame, matrix, dates, game, urn
                 for name, members in bonus_recipes.items():
                     try:
                         scores, _ = _profile_scores(({"members": members}, "members"), bp, bc,
-                                                   lot.geo.second.max_n, excluded, joker_size)
-                        bonus[name] = rank_by_score(scores, joker_size)
+                                                   lot.geo.second.max_n, excluded, slots)
+                        bonus[name] = rank_by_score(scores, slots)
                     except (ValueError, ArithmeticError):
                         continue
         outcomes = [(matrix[i], bonus_values.get(i)) for i in range(origin, end)]
@@ -370,9 +373,12 @@ def replay_budget_portfolios(layout, lot, scheme, matrix, frame, origins, *, inv
         bonus_bounds = training_cutoffs(frame.loc[valid])
         bonus_values = dict(zip(bonus_positions, map(int, bonus_matrix[:, 0]), strict=True))
 
-    slots = joker_size if lot.geo.second else 0
-    if recipe is None or not recipe.matches(layout, scheme.n, slots):
-        recipe = positional_recipe(layout, scheme.n, slots, solver=restrict_to_pool)
+    from covering.lr_budget import played_joker_slots, scoring_width
+
+    width = scoring_width(layout)
+    slots = played_joker_slots(layout, joker_size) if lot.geo.second else 0
+    if recipe is None or not recipe.matches(layout, width, slots):
+        recipe = positional_recipe(layout, width, slots, solver=restrict_to_pool)
     aligned = None
     if lot.geo.second:
         aligned = np.zeros(len(matrix), dtype=np.int32)
@@ -395,12 +401,12 @@ def replay_budget_portfolios(layout, lot, scheme, matrix, frame, origins, *, inv
 
         def candidates(excluded=(), excluded_bonus=()):
             available = base.difference(excluded)
-            main = _rank_candidates(main_scores, main_methods, available, scheme.n, rank_lr_pool)
+            main = _rank_candidates(main_scores, main_methods, available, width, rank_lr_pool)
             bonus = _rank_candidates(
-                bonus_scores, bonus_methods, bonus_base.difference(excluded_bonus), joker_size, rank_by_score,
+                bonus_scores, bonus_methods, bonus_base.difference(excluded_bonus), slots, rank_by_score,
             ) if lot.geo.second else {"": ()}
             if lot.geo.second:
-                bonus = {m: p if p and len(p) == joker_size else None for m, p in bonus.items()}
+                bonus = {m: p if p and len(p) == slots else None for m, p in bonus.items()}
             return main, bonus
 
         day_main, day_bonus = candidates()
