@@ -615,6 +615,152 @@ def improve_with_lr_scheme(
     return (best if audit["applied"] else wheel), audit
 
 
+MAX_PADDED_LR_EXTRA = 32
+
+
+def padded_lr_candidates(v: int, pick: int, size: int) -> list[LRScheme]:
+    """Official LR schemes slightly smaller than `size`, eligible for greedy completion."""
+    if int(v) > MAX_POOL or int(size) <= 1 or (int(v) == 16 and int(pick) == 6):
+        return []
+    return [
+        s
+        for s in lr_schemes()
+        if s.n == int(v)
+        and s.size < int(size) <= s.size + MAX_PADDED_LR_EXTRA
+        and _GAMES[s.game][1] == int(pick)
+    ]
+
+
+def padded_lr_signature(v: int, pick: int, size: int) -> str | None:
+    """Signature of smaller official LR schemes that can be greedily completed to `size`."""
+    found = padded_lr_candidates(v, pick, size)
+    if not found:
+        return None
+    import hashlib
+
+    text = "plr1|" + "|".join(
+        f"{s.game}:{s.code}:" + ";".join(" ".join(map(str, r)) for r in s.variants)
+        for s in found
+    )
+    return hashlib.sha256(text.encode("ascii")).hexdigest()[:12]
+
+
+@lru_cache(maxsize=64)
+def _pad_lr_positions(
+    v: int,
+    pick: int,
+    rows: tuple[tuple[int, ...], ...],
+    target_size: int,
+    sub_target: int,
+    draw_n: int,
+) -> tuple[tuple[int, ...], ...]:
+    """Deterministically complete positional LR rows up to `target_size` via bitmask greedy."""
+    from itertools import combinations
+
+    have = {tuple(sorted(r)) for r in rows}
+    out = [tuple(sorted(r)) for r in rows]
+    if len(out) >= target_size:
+        return tuple(out[:target_size])
+    all_blocks = [tuple(b) for b in combinations(range(1, v + 1), pick) if tuple(b) not in have]
+    if not all_blocks:
+        return tuple(out)
+    if sub_target < pick:
+        targets = {s: 1 << i for i, s in enumerate(combinations(range(1, v + 1), sub_target))}
+        ceiling = len(tuple(combinations(range(pick), sub_target)))
+        covered = 0
+        for b in out:
+            for s in combinations(b, sub_target):
+                covered |= targets[s]
+        masks = [sum(targets[s] for s in combinations(b, sub_target)) for b in all_blocks]
+    elif sub_target == pick < draw_n <= v:
+        supers = list(combinations(range(1, v + 1), draw_n))
+        covered = 0
+        by_block: dict[tuple[int, ...], int] = {}
+        for i, sup in enumerate(supers):
+            bit = 1 << i
+            is_cov = False
+            for sub_block in combinations(sup, pick):
+                if sub_block in have:
+                    is_cov = True
+                else:
+                    by_block[sub_block] = by_block.get(sub_block, 0) | bit
+            if is_cov:
+                covered |= bit
+        ceiling = v - pick
+        masks = [by_block.get(b, 0) for b in all_blocks]
+    else:
+        sub = max(1, pick - 1)
+        targets = {s: 1 << i for i, s in enumerate(combinations(range(1, v + 1), sub))}
+        ceiling = len(tuple(combinations(range(pick), sub)))
+        covered = 0
+        for b in out:
+            for s in combinations(b, sub):
+                covered |= targets[s]
+        masks = [sum(targets[s] for s in combinations(b, sub)) for b in all_blocks]
+
+    used = [False] * len(all_blocks)
+    while len(out) < target_size:
+        best_idx = -1
+        best_gain = -1
+        inv_cov = ~covered
+        for idx, m in enumerate(masks):
+            if used[idx]:
+                continue
+            gain = (m & inv_cov).bit_count()
+            if gain > best_gain:
+                best_gain = gain
+                best_idx = idx
+                if gain == ceiling:
+                    break
+        if best_idx < 0:
+            break
+        used[best_idx] = True
+        out.append(all_blocks[best_idx])
+        covered |= masks[best_idx]
+    return tuple(out)
+
+
+def improve_with_padded_lr_scheme(
+    ordered_pool, wheel, guarantee: int, draw_n: int, max_num: int
+):
+    """``(wheel, audit)``: complete a slightly smaller official LR scheme up to `len(wheel)`.
+
+    Removes the coverage cliff right above an official LR scheme size (e.g. 5/40 pool 17
+    at 489..520 variants above Cod 45's 488 variants). Certified strictly via `_certify`.
+    """
+    from covering.anneal_hits import _certify
+
+    audit = {"applied": False, "reason": "", "gain": {}, "code": None}
+    pool = [int(n) for n in ordered_pool]
+    tickets = [sorted(int(n) for n in t) for t in wheel]
+    if not tickets or len(set(pool)) != len(pool) or len(pool) >= int(max_num):
+        audit["reason"] = "outside limits"
+        return wheel, audit
+    pick = len(tickets[0])
+    found = padded_lr_candidates(len(pool), pick, len(tickets))
+    if not found or any(len(t) != pick for t in tickets):
+        audit["reason"] = "no smaller scheme in range"
+        return wheel, audit
+    sub_target = int(guarantee) if int(guarantee) < pick else pick
+    best = tickets
+    for scheme in found:
+        padded = _pad_lr_positions(
+            len(pool), pick, scheme.variants, len(tickets), sub_target, int(draw_n)
+        )
+        if len(padded) != len(tickets):
+            continue
+        candidate = [sorted(pool[p - 1] for p in v) for v in padded]
+        why, gain, _cov = _certify(
+            pool, best, candidate, int(guarantee), int(draw_n), int(max_num)
+        )
+        if not why:
+            best = candidate
+            audit.update(applied=True, gain=gain, code=scheme.code, reason="")
+        elif not audit["applied"]:
+            audit["reason"] = why
+    return (best if audit["applied"] else wheel), audit
+
+
 @catalog_cache(maxsize=4)
 def _app_same_size(directory: str) -> dict:
     """{(joc, cod): [(garanție, variante, {t: P}, {k: {t: fracție}})]} din

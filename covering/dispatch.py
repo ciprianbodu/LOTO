@@ -33,7 +33,7 @@ from covering.multihit import wheel_multihit
 from covering.weighted import wheel_weighted
 from covering.profile_swap import improve_hit_profile
 from covering.lr_schemes import MAX_POOL as _LR_MAX_POOL
-from covering.lr_schemes import improve_with_lr_scheme
+from covering.lr_schemes import improve_with_lr_scheme, improve_with_padded_lr_scheme
 from covering.refined_covers import improve_with_refined_cover
 from covering.search import wheel_annealing, wheel_genetic
 from covering.large_pool import LEGACY_MAX_POOL, generate_large_pool_wheel
@@ -215,8 +215,9 @@ def generate_wheel(
     if final_profile_applies(
         len(pool), pick, guarantee, max_variants, condition, draw_n, max_num, method
     ):
+        draws = int(pick) if draw_n is None else int(draw_n)
         improved, audit = improve_hit_profile(
-            _sorted_pool(pool, scores), wheel, draw_n=6
+            _sorted_pool(pool, scores), wheel, draw_n=draws
         )
         if audit["applied"]:
             wheel = _order_by_scores(improved, scores) if scores else improved
@@ -448,4 +449,11 @@ def _generate_wheel(
         if audit["applied"]:
             wheel = improved
             cov = _coverage_pct(wheel, pool, guarantee)
+        else:
+            improved, audit = improve_with_padded_lr_scheme(
+                _sorted_pool(pool, scores), wheel, int(guarantee), draws, int(max_num)
+            )
+            if audit["applied"]:
+                wheel = improved
+                cov = _coverage_pct(wheel, pool, guarantee)
     return wheel, cov
