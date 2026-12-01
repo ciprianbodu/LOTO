@@ -2103,7 +2103,7 @@ câmpul și glisorul de buget la costul complet al acelui cod. La Joker, codul 3
 și costă 63,50 lei cu taxa inclusă. Dimensiunea urnei a doua nu schimbă bugetul. Numerele de jucat apar după validarea istorică.
 Numerele din „Pool recomandat” apar cu verde, sus în formular, lângă joc, codul LR, cost și data tragerii. La Joker, bila de pe bilet apare separat sub Urna 2. La redeschidere, formularul citește din registrul prospectiv ultima recomandare salvată care are validare walk-forward.
 Ultima recomandare generată rămâne vizibilă când se schimbă Auto sau bifele. Biletul afișat se înlocuiește
-după validarea și înregistrarea noii recomandări. Suma introdusă este orientativă. Pentru fiecare joc, recomandarea alege o singură zonă cu acel cod LR al cărui cost total (variantele și taxa unui bilet) este cel mai apropiat de sumă. Dacă două costuri sunt la aceeași distanță, se alege costul mai mic. Re-Bench, validarea walk-forward și generarea folosesc aceeași schemă integrală. La 5/40, pentru 500 lei se alege codul 26, cu 12 numere și 113 variante, la 565,50 lei cu taxă. Comparațiile istorice ale portofoliilor cu plafon strict își păstrează regula de cost.
+după validarea și înregistrarea noii recomandări. Suma introdusă este orientativă. Pentru fiecare joc, recomandarea pornește de la o singură zonă cu acel cod LR al cărui cost total (variantele și taxa unui bilet) este cel mai apropiat de sumă. Dacă două costuri sunt la aceeași distanță, se alege costul mai mic. Zona unică este înlocuită cu mai multe zone oficiale numai când prețul rămâne în suma introdusă, toate pragurile de la 4 până la bilet sunt cel puțin egale, cel puțin 4+ crește, numărătoarea este exactă și pool-ul încape și în baza 5–40 fără trei consecutive. Altfel rămâne zona cea mai apropiată, inclusiv când costul ei depășește suma. Re-Bench, validarea walk-forward, selecția Auto și generarea folosesc aceleași zone și același preț. Pool-ul și bilele Joker au lățimea portofoliului, iar ancora metodei rămâne zona cu cele mai multe numere. La 5/40, pentru 500 lei se alege codul 26, cu 12 numere și 113 variante, la 565,50 lei cu taxă, pentru că portofoliul din sumă scade pragul 5. Comparațiile istorice ale portofoliilor cu plafon strict își păstrează regula de cost.
 
 „Metoda inversă” pornește de la pool-ul normal pentru același joc, cod,
 istoric și aceeași bază de selecție. Cu intervalul 5–40 activ, calculează
@@ -2123,15 +2123,15 @@ apar pool-ul exclus și numerele de jucat.
 Pentru jocurile românești, pool-ul principal se formează în ordinea scorurilor.
 Un candidat care ar forma o serie de trei numere consecutive este sărit.
 Pe o bază restrânsă, fiecare alegere trebuie să permită și completarea pool-ului
-la dimensiunea codului. Metoda normală, cea inversă, Re-Bench LR și validarea
-walk-forward folosesc aceeași regulă. O bază insuficientă pentru codul ales
-este semnalată la generare.
+la lățimea jucată: a portofoliului, sau a codului când rămâne o singură zonă.
+Metoda normală, cea inversă, Re-Bench LR și validarea walk-forward folosesc
+aceeași regulă. O bază insuficientă este semnalată la generare.
 
 Pentru jocurile românești, butonul „RE-BENCH” evaluează metoda normală sau
 inversă cu schema din recomandarea LR, pe istoricul încărcat la lansare.
 Cu Auto oprit, utilizatorul stabilește separat metoda inversă, intervalul 5–40
 și Fixed Share. Bifele manuale se păstrează când se revine din Auto. Cu Auto pornit,
-aplicația compară cele opt combinații pentru fiecare joc pe schema aleasă la suma introdusă, pe cel mult
+aplicația compară cele opt combinații pentru fiecare joc pe zonele alese la suma introdusă, pe cel mult
 12 zile complete anterioare validării finale. Numără extragerile cu cel puțin o
 variantă de 4+, păstrează explicația cazurilor imposibile și, la egalitate, preferă
 în ordine metoda normală, baza completă și selecția standard. Rezultatul arată cele

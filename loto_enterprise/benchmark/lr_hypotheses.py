@@ -329,10 +329,11 @@ def benchmark_lr_hypotheses(
     scheme = resolve_lr_scheme(lot.geometry, getattr(scheme, "code", scheme))
     layout = None
     if budget_lei is not None or objective is not None or budget_mode is not None:
-        from covering.lr_budget import recommend_games, single_scheme_mode
-        single = single_scheme_mode(budget_mode)
-        layout, = recommend_games(budget_lei, objective, game_id, single_scheme=single)
-        if single and layout["tickets"][0][0]["code"] != scheme.code:
+        from covering.lr_budget import recommend_games, selects_official_layout
+        from loto_enterprise.core.lr_budget_forecast import budget_plan_scheme
+        official = selects_official_layout(budget_mode)
+        layout, = recommend_games(budget_lei, objective, game_id, single_scheme=official)
+        if official and budget_plan_scheme(layout).code != scheme.code:
             raise ValueError("Codul LR nu corespunde sumei orientative pentru Re-Bench.")
     semantics = lr_semantics(lot, scheme, hit_target, layout=layout)
     source = (Path(lot.csv).name, history) if isinstance(history, pd.DataFrame) else history

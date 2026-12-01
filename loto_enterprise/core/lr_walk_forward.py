@@ -8,7 +8,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from covering.lr_budget import ANY_PRIZE, recommend_games, single_scheme_mode
+from covering.lr_budget import (
+    ANY_PRIZE, played_joker_slots, recommend_games, scoring_width, selects_official_layout,
+)
 from covering.lr_pool_budget import positional_recipe, restrict_to_pool
 from covering.lr_pool_ranking import LR_MAX_CONSECUTIVE_RUN, LR_RESTRICTED_RANGE, lr_pool_capacity, rank_lr_pool
 from covering.lr_refinement_status import merge_refinements, refinement_complete
@@ -89,7 +91,10 @@ def _rank(profile, matrix, bounds, origin, lookback, maximum, count, excluded, *
 def _day_forecast(
     lot, matrix, bounds, origin, lookback, scheme, outside, inverse, methods,
     bonus_matrix, bonus_bounds, bonus_origin, joker_size, *, paid_reference=None,
+    width=None, joker_slots=None,
 ):
+    width = scheme.n if width is None else width
+    slots = joker_size if joker_slots is None else joker_slots
     direct, tested = methods["direct"], methods["tested"]
     blocked = set(outside)
     excluded_pool = []
@@ -97,7 +102,7 @@ def _day_forecast(
     if inverse:
         if paid_reference is None:
             normal, selections["direct_selection"] = _rank(
-                direct[lot.bench_key], matrix, bounds, origin, lookback, lot.max_n, scheme.n, blocked, main_urn=True,
+                direct[lot.bench_key], matrix, bounds, origin, lookback, lot.max_n, width, blocked, main_urn=True,
             )
         else:
             if error := paid_reference.get("error"):
@@ -106,7 +111,7 @@ def _day_forecast(
         excluded_pool = sorted(normal)
         blocked.update(normal)
     pool, selections["selected_method"] = _rank(
-        tested[lot.bench_key], matrix, bounds, origin, lookback, lot.max_n, scheme.n, blocked, main_urn=True,
+        tested[lot.bench_key], matrix, bounds, origin, lookback, lot.max_n, width, blocked, main_urn=True,
     )
 
     jokers, excluded_jokers = [], []
@@ -117,7 +122,7 @@ def _day_forecast(
         if inverse:
             if paid_reference is None:
                 direct_bonus, selections["direct_joker_selection"] = _rank(
-                    direct[key], bonus_matrix, bonus_bounds, bonus_origin, lookback, maximum, joker_size, (),
+                    direct[key], bonus_matrix, bonus_bounds, bonus_origin, lookback, maximum, slots, (),
                 )
             else:
                 direct_bonus = paid_reference["jokers"]
@@ -125,7 +130,7 @@ def _day_forecast(
             excluded_jokers = sorted(direct_bonus)
         # Joker ordering is meaningful: the generator assigns each rank to a zone.
         jokers, selections["joker_selection"] = _rank(
-            tested[key], bonus_matrix, bonus_bounds, bonus_origin, lookback, maximum, joker_size, excluded_jokers,
+            tested[key], bonus_matrix, bonus_bounds, bonus_origin, lookback, maximum, slots, excluded_jokers,
         )
     return {"pool": sorted(pool), "excluded_pool": excluded_pool, "eligible_count": lot.max_n - len(blocked),
             "jokers": jokers, "excluded_jokers": excluded_jokers, **selections}
@@ -182,11 +187,13 @@ def validate_lr_walk_forward(
         raise ValueError("Protocolul walk-forward trebuie să fie fixed sau daily.")
     daily = replay_policy == "daily" or selection_policy == "online_ticket_experts"
     lot = require_lottery(game_id, "RO")
-    single = single_scheme_mode(budget_mode)
-    plan, = recommend_games(budget_lei, objective, game_id, single_scheme=single)
+    official = selects_official_layout(budget_mode)
+    plan, = recommend_games(budget_lei, objective, game_id, single_scheme=official)
     scheme = resolve_lr_scheme(lot.geometry, getattr(scheme, "code", scheme))
     if budget_plan_scheme(plan).code != scheme.code:
         raise ValueError("Codul LR nu corespunde planului pentru buget și obiectiv.")
+    played_width = scoring_width(plan)
+    played_slots = played_joker_slots(plan, joker_size) if lot.geo.second else 0
 
     source = (Path(lot.csv).name, history) if isinstance(history, pd.DataFrame) else history
     engine = _forecast_engine(lot, source, 0)
@@ -204,7 +211,7 @@ def validate_lr_walk_forward(
     requested_restricted = restricted
     if lot.geo.second and (type(joker_size) is not int or not 1 <= joker_size <= lot.geo.second.max_n):
         raise ValueError("Dimensiunea pool-ului Joker pentru Urna 2 este nevalidă.")
-    recipe = positional_recipe(plan, scheme.n, joker_size if lot.geo.second else 0, solver=restrict_to_pool)
+    recipe = positional_recipe(plan, played_width, played_slots, solver=restrict_to_pool)
     auto_reason = None
     comparison = {}
     if restricted is None:
@@ -222,14 +229,18 @@ def validate_lr_walk_forward(
         low, high = LR_RESTRICTED_RANGE
         outside = {n for n in range(1, lot.max_n + 1) if not low <= n <= high}
     eligible = set(range(1, lot.max_n + 1)).difference(outside)
-    available = len(eligible) - (scheme.n if inverse else 0)
-    if error := main_pool_shortfall(scheme, len(eligible), scheme.n if inverse else 0, LR_RESTRICTED_RANGE if restricted else None):
+    available = len(eligible) - (played_width if inverse else 0)
+    if error := main_pool_shortfall(
+        scheme, len(eligible), played_width if inverse else 0, LR_RESTRICTED_RANGE if restricted else None,
+        needed=played_width,
+    ):
         raise ValueError(error)
     capacity = lr_pool_capacity(eligible)
-    if capacity < scheme.n:
+    if capacity < played_width:
+        demand = (f"Cod {scheme.code} necesită {scheme.n}." if played_width == scheme.n
+                  else f"Portofoliul necesită {played_width} numere.")
         raise ValueError(
-            f"Urna principală: se pot alege cel mult {capacity} numere fără trei consecutive. "
-            f"Cod {scheme.code} necesită {scheme.n}."
+            f"Urna principală: se pot alege cel mult {capacity} numere fără trei consecutive. {demand}"
         )
 
     bonus_matrix, bonus_bounds = None, ()
@@ -238,10 +249,10 @@ def validate_lr_walk_forward(
     bonus_count = 0
     if lot.bench_key_urna2:
         maximum = lot.geo.second.max_n
-        bonus_count = joker_size
-        bonus_available = maximum - (joker_size if inverse else 0)
-        if bonus_available < joker_size:
-            raise ValueError(f"Urna 2 Joker: rămân {bonus_available} bile eligibile. Sunt necesare {joker_size}.")
+        bonus_count = played_slots
+        bonus_available = maximum - (played_slots if inverse else 0)
+        if bonus_available < played_slots:
+            raise ValueError(f"Urna 2 Joker: rămân {bonus_available} bile eligibile. Sunt necesare {played_slots}.")
         if "joker" in frame:
             bonus_matrix, valid = valid_draw_matrix(frame, ["joker"], draw_n=1, max_num=maximum)
             bonus_bounds = training_cutoffs(frame.loc[valid])
@@ -251,7 +262,7 @@ def validate_lr_walk_forward(
         if not len(valid_bonus_rows) or valid_bonus_rows[0] >= bounds[-1]:
             raise ValueError("Urna 2 Joker nu are extrageri valide înaintea niciunei zile de test.")
 
-    layout = recipe.place(range(1, scheme.n + 1), range(1, bonus_count + 1))
+    layout = recipe.place(range(1, played_width + 1), range(1, bonus_count + 1))
     options = {
         "scheme": scheme.code, "restricted": bool(restricted), "dynamic": dynamic,
         "lookback": lookback, "hit_target": hit_target, "joker_size": joker_size,
@@ -328,7 +339,7 @@ def validate_lr_walk_forward(
                         budget_lei, objective, game_id, prefix, pool_codes={game_id: scheme.code},
                         lookback=lookback, dynamic=dynamic, joker_size=joker_size, inverse=inverse,
                         hit_target=hit_target, number_range=LR_RESTRICTED_RANGE if daily_restricted else None,
-                        paid_recipes={game_id: recipe}, single_scheme=single, **options)
+                        paid_recipes={game_id: recipe}, single_scheme=official, **options)
                 forecast = daily_plan.get("forecast")
                 if not forecast or not daily_plan["tickets"]:
                     raise ValueError(daily_plan.get("forecast_error", "Bugetul nu produce bilete LR."))
@@ -343,6 +354,7 @@ def validate_lr_walk_forward(
                     lot, matrix, bounds, origin, lookback, scheme, outside, inverse, methods,
                     bonus_matrix, bonus_bounds, bonus_origin, joker_size,
                     paid_reference=paid_by_scope[restricted][origin] if use_paid_reference else None,
+                    width=played_width, joker_slots=played_slots,
                 )
                 pool, jokers = played["pool"], played["jokers"]
                 daily_plan = recipe.place(pool, jokers)

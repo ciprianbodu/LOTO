@@ -10,7 +10,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from covering.lr_budget import ANY_PRIZE, recommend_games, single_scheme_mode
+from covering.lr_budget import (
+    ANY_PRIZE, played_joker_slots, recommend_games, scoring_width, selects_official_layout,
+)
 from covering.lr_catalog_cache import catalog_cache
 from covering.lr_pool_budget import positional_recipe, restrict_to_pool
 from covering.lr_pool_ranking import LR_MAX_CONSECUTIVE_RUN, LR_RESTRICTED_RANGE, lr_pool_capacity
@@ -252,11 +254,12 @@ def compare_budget_ranges(
     lot = require_lottery(game_id, "RO")
     if selection_policy not in (None, ONLINE_TICKET_EXPERTS):
         raise ValueError(f"Politică de selecție LR necunoscută: {selection_policy!r}.")
-    plans = recommend_games(budget_lei, objective, game_id, single_scheme=single_scheme_mode(budget_mode))
+    plans = recommend_games(budget_lei, objective, game_id, single_scheme=selects_official_layout(budget_mode))
     if not plans or not plans[0]["tickets"]:
         raise ValueError("Bugetul nu produce bilete LR pentru comparația bazelor.")
     plan, = plans
     scheme = budget_plan_scheme(plan)
+    width = scoring_width(plan)
     source = (histories or {}).get(game_id)
     saved = (generated or {}).get(game_id)
     filename = source[0] if source else Path(lot.csv).name
@@ -278,9 +281,9 @@ def compare_budget_ranges(
         values, valid = valid_draw_matrix(engine.data, ["joker"], draw_n=1, max_num=lot.geo.second.max_n)
         bonus[valid] = values[:, 0]
     labels = tuple(dates.dt.strftime("%Y-%m-%d")) if dates is not None else None
-    slots = joker_size if lot.geo.second else 0
-    if recipe is None or not recipe.matches(plan, scheme.n, slots):
-        recipe = positional_recipe(plan, scheme.n, slots, solver=restrict_to_pool)
+    slots = played_joker_slots(plan, joker_size) if lot.geo.second else 0
+    if recipe is None or not recipe.matches(plan, width, slots):
+        recipe = positional_recipe(plan, width, slots, solver=restrict_to_pool)
     start, days, results, current, evidence = _replay(
         np.ascontiguousarray(matrix, dtype=np.int32).tobytes(), labels, game_id, scheme.code,
         json.dumps(plan, sort_keys=True), lookback, dynamic, inverse, joker_size, bonus.tobytes(), selection_policy,
@@ -292,13 +295,13 @@ def compare_budget_ranges(
         timing = range_timing(matrix, dates, limits or (1, lot.max_n))
         base = _eligible(lot.max_n, limits)
         base_count = len(base)
-        eligible_count = max(0, base_count - scheme.n) if inverse else base_count
+        eligible_count = max(0, base_count - width) if inverse else base_count
         row = _summarize(
             results[index], results[0], timing, start, limits,
-            eligible_count, scheme.n,
+            eligible_count, width,
         )
         row["feasible_now"] = current[index]
-        if error := main_pool_shortfall(scheme, base_count, scheme.n if inverse else 0, limits):
+        if error := main_pool_shortfall(scheme, base_count, width if inverse else 0, limits, needed=width):
             row["capacity_error"] = error
         rows.append(row)
     recommendation, reason = _decision(rows)

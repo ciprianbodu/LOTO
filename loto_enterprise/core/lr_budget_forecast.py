@@ -46,6 +46,11 @@ def budget_plan_scheme(plan):
         raise ValueError("Bugetul nu permite nicio schemă LR pentru acest joc.")
     if len(zones) == 1:
         return resolve_lr_scheme(game, zones[0]["code"], pool_size=zones[0]["pool_size"])
+    from covering.lr_budget import CERTIFIED_PORTFOLIO_MODE
+
+    if plan.get("budget_mode") == CERTIFIED_PORTFOLIO_MODE:
+        anchor = max(zones, key=lambda zone: (zone["pool_size"], zone["code"]))
+        return resolve_lr_scheme(game, anchor["code"], pool_size=anchor["pool_size"])
     required = required_pool_size(plan)
     sizes = lr_pool_sizes(game)
     size = next((width for width in sizes if width >= required), sizes[-1])
@@ -197,7 +202,11 @@ def _rebench_candidates(entries, lot, scheme, number_range, dynamic, lookback, h
             if paid_profile and not evidence.get("recipe_sha256"):
                 continue
             if evidence.get("recipe_sha256"):
-                current = current_recipe(scheme.n, joker_size if lot.geo.second else 0)
+                from covering.lr_budget import played_joker_slots, scoring_width
+
+                width = scoring_width(layout)
+                slots = played_joker_slots(layout, joker_size) if lot.geo.second else 0
+                current = current_recipe(width, slots)
                 if evidence != current.portfolio_refinement:
                     continue
         elif paid_profile:
@@ -268,7 +277,7 @@ def _mismatched_inverse_references(lot, engine, scheme, dynamic, profile, direct
                 scores, _ = _dynamic_scores(
                     lot.game_id, scheme.code, engine._draw_matrix.tobytes(), training_cutoffs(engine.data), (),
                 )
-                if set(rank_lr_pool(scores, scheme.n)) != set(direct_forecast["pool"]):
+                if set(rank_lr_pool(scores, len(direct_forecast["pool"]))) != set(direct_forecast["pool"]):
                     mismatched.append(key)
         else:
             mismatched.append(key)
@@ -285,19 +294,21 @@ def _check_capacity(name, maximum, count, excluded):
 
 
 def _score_pool(lot, engine, scheme, dynamic, joker_size, *, excluded=(), excluded_jokers=(), hit_target=None,
-                profiles=None, bonus_history=None):
+                profiles=None, bonus_history=None, width=None):
+    width = scheme.n if width is None else width
     eligible = set(range(1, lot.max_n + 1)).difference(excluded)
     capacity = lr_pool_capacity(eligible)
-    if capacity < scheme.n:
+    if capacity < width:
         raise ValueError(
             f"Din {len(eligible)} numere eligibile se pot alege cel mult {capacity} fără trei consecutive. "
-            f"Cod {scheme.code} necesită {scheme.n}."
+            + (f"Cod {scheme.code} necesită {scheme.n}." if width == scheme.n
+               else f"Portofoliul necesită {width} numere.")
         )
-    engine._winner_pool_hint = scheme.n
+    engine._winner_pool_hint = width
     profiles = profiles or {}
     if lot.bench_key in profiles:
         scores, selection = _profile_scores(
-            profiles[lot.bench_key], engine._draw_matrix, training_cutoffs(engine.data), lot.max_n, excluded, scheme.n,
+            profiles[lot.bench_key], engine._draw_matrix, training_cutoffs(engine.data), lot.max_n, excluded, width,
         )
     elif dynamic:
         scores, selection = _dynamic_scores(
@@ -305,7 +316,7 @@ def _score_pool(lot, engine, scheme, dynamic, joker_size, *, excluded=(), exclud
         )
     elif excluded:
         scores, selection = restricted_bench_scores(
-            engine._draw_matrix, training_cutoffs(engine.data), lot.bench_key, scheme.n, excluded, hit_target,
+            engine._draw_matrix, training_cutoffs(engine.data), lot.bench_key, width, excluded, hit_target,
             strict_lr=True,
         )
     else:
@@ -315,7 +326,7 @@ def _score_pool(lot, engine, scheme, dynamic, joker_size, *, excluded=(), exclud
         )
     if not scores:
         scores, _ = call_method("frequency", engine._draw_matrix, lot.max_n)
-    pool = rank_lr_pool({int(n): s for n, s in scores.items() if int(n) in eligible}, scheme.n)
+    pool = rank_lr_pool({int(n): s for n, s in scores.items() if int(n) in eligible}, width)
     jokers, bonus = (), None
     if lot.bench_key_urna2:
         maximum = lot.geo.second.max_n
@@ -398,42 +409,48 @@ def _number_range(limits):
     return low, high
 
 
-def main_pool_shortfall(scheme, base_size, excluded_count, number_range):
+def main_pool_shortfall(scheme, base_size, excluded_count, number_range, needed=None):
     """Explain a cardinality shortfall before selecting or grading any tickets."""
+    needed = scheme.n if needed is None else needed
     # If even the direct pool does not fit, no excluded pool can be formed.
-    excluded = excluded_count if base_size >= scheme.n else 0
+    excluded = excluded_count if base_size >= needed else 0
     remaining = base_size - excluded
-    if remaining >= scheme.n:
+    if remaining >= needed:
         return None
     scope = f"În intervalul {number_range[0]}–{number_range[1]}" if number_range else "În urna principală"
     exclusion = (f" după excluderea pool-ului normal ({base_size} − {excluded} = {remaining})"
                  if excluded else "")
-    return f"{scope} rămân {remaining} numere eligibile{exclusion}. Cod {scheme.code} necesită {scheme.n}."
+    demand = (f"Cod {scheme.code} necesită {scheme.n}." if needed == scheme.n
+              else f"Portofoliul necesită {needed} numere.")
+    return f"{scope} rămân {remaining} numere eligibile{exclusion}. {demand}"
 
 
-def _range_exclusions(lot, scheme, number_range, normal_pool=()):
+def _range_exclusions(lot, scheme, number_range, normal_pool=(), needed=None):
     """Fixed main-urn exclusions shared by historical ranking and the next draw."""
+    needed = scheme.n if needed is None else needed
     blocked = set(normal_pool)
     if number_range is None:
-        _check_capacity(lot.name, lot.max_n, scheme.n, blocked)
+        _check_capacity(lot.name, lot.max_n, needed, blocked)
     else:
         low, high = number_range
         base = {n for n in range(1, lot.max_n + 1) if low <= n <= high}
-        if error := main_pool_shortfall(scheme, len(base), len(base & blocked), number_range):
+        if error := main_pool_shortfall(scheme, len(base), len(base & blocked), number_range, needed=needed):
             raise ValueError(error)
         blocked.update(set(range(1, lot.max_n + 1)).difference(base))
     return tuple(sorted(blocked))
 
 
 def _inverse_forecast(lot, engine, scheme, dynamic, normal_pool, normal_jokers, hit_target, number_range,
-                      profiles=None, bonus_history=None):
+                      profiles=None, bonus_history=None, width=None, joker_slots=None):
+    width = scheme.n if width is None else width
+    slots = len(normal_jokers) if joker_slots is None else joker_slots
     normal = tuple(sorted(normal_pool))
-    blocked = _range_exclusions(lot, scheme, number_range, normal)
+    blocked = _range_exclusions(lot, scheme, number_range, normal, needed=width)
     excluded_jokers = tuple(sorted(normal_jokers))
     if lot.bench_key_urna2:
-        _check_capacity("Urna 2 Joker", lot.geo.second.max_n, len(normal_jokers), excluded_jokers)
+        _check_capacity("Urna 2 Joker", lot.geo.second.max_n, slots, excluded_jokers)
     forecast = _score_pool(
-        lot, engine, scheme, dynamic, len(normal_jokers), excluded=blocked,
+        lot, engine, scheme, dynamic, slots, excluded=blocked, width=width,
         excluded_jokers=excluded_jokers, hit_target=hit_target, profiles=profiles, bonus_history=bonus_history,
     )
     forecast.update(excluded_pool=list(normal), eligible_count=lot.max_n - len(blocked), inverse_range=number_range)
@@ -445,12 +462,16 @@ def _inverse_forecast(lot, engine, scheme, dynamic, normal_pool, normal_jokers, 
 def _budget_forecast(plan, lot, requested_code, result, source, lookback, dynamic, joker_size, inverse, hit_target,
                      number_range, exclude_generated_pool=False, lr_rebench_entries=(), selection_policy=None,
                      paid_snapshot=None, *, current_recipe):
+    from covering.lr_budget import played_joker_slots, scoring_width
+
     scheme = budget_plan_scheme(plan)
+    width = scoring_width(plan)
+    slots = played_joker_slots(plan, joker_size) if lot.geo.second else 0
     number_range = _number_range(number_range)
     if inverse and not exclude_generated_pool:
         low, high = number_range or (1, lot.max_n)
         size = max(0, min(high, lot.max_n) - max(1, low) + 1)
-        if error := main_pool_shortfall(scheme, size, scheme.n, number_range):
+        if error := main_pool_shortfall(scheme, size, width, number_range, needed=width):
             raise ValueError(error)
     filename = source[0] if source else Path(lot.csv).name
     if selection_policy == ONLINE_TICKET_EXPERTS:
@@ -460,7 +481,7 @@ def _budget_forecast(plan, lot, requested_code, result, source, lookback, dynami
         played = online_ticket_forecast(
             lot, plan, scheme, engine.data, inverse=inverse, number_range=number_range,
             lookback=lookback, joker_size=joker_size, objective=plan["objective"],
-            recipe=current_recipe(scheme.n, joker_size if lot.geo.second else 0),
+            recipe=current_recipe(width, slots),
         )
         plan.clear()
         plan.update(played)
@@ -517,11 +538,11 @@ def _budget_forecast(plan, lot, requested_code, result, source, lookback, dynami
         saved_mode = saved.get("dynamic_method", previous["dynamic"] if previous["selection"] else dynamic)
         same_settings = (
             same_lookback and saved_mode == dynamic
-            and (not lot.bench_key_urna2 or len(previous["jokers"]) == joker_size)
+            and (not lot.bench_key_urna2 or len(previous["jokers"]) == slots)
         )
     else:
         code = requested_code
-        size = resolve_lr_scheme(lot.geometry, code).n if code is not None else scheme.n
+        size = resolve_lr_scheme(lot.geometry, code).n if code is not None else width
         same_settings = False
 
     # A dynamic winner is specific to the exact LR layout, even at equal width.
@@ -530,7 +551,7 @@ def _budget_forecast(plan, lot, requested_code, result, source, lookback, dynami
         raise ValueError("Excluderea pool-ului generat necesită un rezultat normal și modul invers.")
     # An email describes a completed job: its displayed original is the exclusion
     # even when the budget selects a different scoring scheme for the alternative.
-    reuse = exclude_generated_pool or (same_settings and size == scheme.n and same_scheme)
+    reuse = exclude_generated_pool or (same_settings and size == width and same_scheme)
     # A legacy dynamic winner may have been chosen on pools that allowed triples.
     saved_limit = saved.get("max_consecutive_run")
     if saved_limit is None:
@@ -584,16 +605,16 @@ def _budget_forecast(plan, lot, requested_code, result, source, lookback, dynami
     paid = None
     if paid_available:
         if number_range is not None:
-            _range_exclusions(lot, scheme, number_range)
+            _range_exclusions(lot, scheme, number_range, needed=width)
         paid_inverse = inverse and not inverse_profiles
         paid = _paid_budget_forecast(
             plan, lot, scheme, full_frame, full_matrix, engine, limits=number_range, inverse=paid_inverse,
-            dynamic=dynamic, lookback=lookback, joker_size=joker_size, prepared=paid_snapshot,
-            recipe=current_recipe(scheme.n, joker_size if lot.geo.second else 0),
+            dynamic=dynamic, lookback=lookback, joker_size=slots or joker_size, prepared=paid_snapshot,
+            recipe=current_recipe(width, slots),
         )
         if paid is not None and (not inverse or paid_inverse):
-            if size != scheme.n:
-                paid.update(expanded_from=size, expanded_to_max=required_pool_size(plan) > scheme.n)
+            if size != width:
+                paid.update(expanded_from=size, expanded_to_max=required_pool_size(plan) > width)
             paid["filename"] = filename
             return paid
 
@@ -604,9 +625,10 @@ def _budget_forecast(plan, lot, requested_code, result, source, lookback, dynami
         forecast = previous
         filename = result[0]
     else:
-        blocked = _range_exclusions(lot, scheme, number_range) if restricted_direct else ()
-        forecast = _score_pool(lot, engine, scheme, dynamic, joker_size, excluded=blocked, hit_target=hit_target,
-                               profiles=direct_profiles, bonus_history=bonus_history)
+        blocked = _range_exclusions(lot, scheme, number_range, needed=width) if restricted_direct else ()
+        forecast = _score_pool(lot, engine, scheme, dynamic, slots or joker_size, excluded=blocked,
+                               hit_target=hit_target, profiles=direct_profiles, bonus_history=bonus_history,
+                               width=width)
         if reuse and lot.bench_key_urna2:
             # Changes to the main urn preserve the compatible generated Joker choice.
             forecast.update(jokers=previous["jokers"], joker_selection=previous["joker_selection"])
@@ -623,7 +645,8 @@ def _budget_forecast(plan, lot, requested_code, result, source, lookback, dynami
         direct_selection = forecast.get("selection"), forecast.get("joker_selection")
         direct_refinement = forecast.get("portfolio_refinement")
         forecast = _inverse_forecast(lot, engine, scheme, dynamic, pool, jokers, hit_target, number_range,
-                                     profiles=None if mismatched else inverse_profiles, bonus_history=bonus_history)
+                                     profiles=None if mismatched else inverse_profiles, bonus_history=bonus_history,
+                                     width=width, joker_slots=slots or len(jokers))
         forecast["direct_selection"], forecast["direct_joker_selection"] = direct_selection
         if direct_refinement:
             forecast["portfolio_refinement"] = direct_refinement
@@ -645,8 +668,8 @@ def _budget_forecast(plan, lot, requested_code, result, source, lookback, dynami
     forecast["history_hash"] = engine.audit.get("hash") if engine is not None else (saved.get("audit") or {}).get("hash")
     forecast["number_range"] = number_range
     forecast["max_consecutive_run"] = LR_MAX_CONSECUTIVE_RUN
-    if size != scheme.n:
-        forecast.update(expanded_from=size, expanded_to_max=required_pool_size(plan) > scheme.n)
+    if size != width:
+        forecast.update(expanded_from=size, expanded_to_max=required_pool_size(plan) > width)
     forecast.update(filename=filename, code=scheme.code, pool=sorted(forecast["pool"]), inverse=inverse)
     return forecast
 

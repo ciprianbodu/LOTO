@@ -268,17 +268,19 @@ def _fixed_share_history(lot, frame):
     return dates, matrix.astype(np.int32), bonus
 
 
-def _candidate_plans(lot, recipe, scheme, scores, bonus_score, eligible, joker_size, reference=None):
+def _candidate_plans(lot, recipe, scheme, scores, bonus_score, eligible, joker_size, reference=None, width=None):
     from covering.lr_pool_ranking import lr_pool_capacity, rank_lr_pool
     from loto_enterprise.core.ranking import rank_by_score
 
+    width = scheme.n if width is None else width
     blocked = set(reference["pool"]) if reference else set()
     left = eligible - blocked
     capacity = lr_pool_capacity(left)
-    if capacity < scheme.n:
+    if capacity < width:
+        demand = f"Codul {scheme.code} cere {scheme.n}." if width == scheme.n else f"Portofoliul cere {width} numere."
         raise ValueError(
             f"Fixed Share: dintre {len(left)} numere eligibile se pot alege cel mult {capacity} "
-            f"fără trei consecutive. Codul {scheme.code} cere {scheme.n}."
+            f"fără trei consecutive. {demand}"
         )
     excluded_jokers = set(reference["jokers"]) if reference else set()
     jokers = rank_by_score({n: value for n, value in bonus_score.items() if n not in excluded_jokers}, joker_size)
@@ -286,7 +288,7 @@ def _candidate_plans(lot, recipe, scheme, scores, bonus_score, eligible, joker_s
         raise ValueError("Fixed Share: Urna 2 Joker nu are bile eligibile suficiente.")
     candidates = {}
     for method, values in scores.items():
-        pool = sorted(rank_lr_pool({n: values.get(n, 0.0) for n in left}, scheme.n))
+        pool = sorted(rank_lr_pool({n: values.get(n, 0.0) for n in left}, width))
         played = recipe.place(pool, jokers)
         if not played["tickets"]:
             raise ValueError("Bugetul nu produce bilete în pool-ul selectat de Fixed Share.")
@@ -335,9 +337,14 @@ def online_ticket_forecast(
     from loto_enterprise.core.cache_io import pickle_load_path, pickle_store_path_atomic
     from runtime_paths import WF_CACHE_DIR
 
+    from covering.lr_budget import played_joker_slots, scoring_width
     from covering.lr_pool_budget import positional_recipe
-    if recipe is None or not recipe.matches(plan, scheme.n, joker_size):
-        recipe = positional_recipe(plan, scheme.n, joker_size)
+
+    width = scoring_width(plan)
+    if maximum:
+        joker_size = played_joker_slots(plan, joker_size)
+    if recipe is None or not recipe.matches(plan, width, joker_size):
+        recipe = positional_recipe(plan, width, joker_size)
     semantics = lr_semantics(lot, scheme, 4, layout=plan)
     context = fixed_share_context({
         "plan": plan, "scheme": scheme.code, "range": number_range, "lookback": lookback,
@@ -355,12 +362,13 @@ def online_ticket_forecast(
 
     lo, hi = number_range or (1, lot.max_n)
     eligible = set(range(max(1, lo), min(hi, lot.max_n) + 1))
-    if lr_pool_capacity(eligible) < scheme.n:
-        raise ValueError(f"Fixed Share: baza aleasă nu permite codul LR {scheme.code} fără trei consecutive.")
-    if inverse and len(eligible) < 2 * scheme.n:
+    if lr_pool_capacity(eligible) < width:
+        demand = f"codul LR {scheme.code}" if width == scheme.n else f"un portofoliu de {width} numere"
+        raise ValueError(f"Fixed Share: baza aleasă nu permite {demand} fără trei consecutive.")
+    if inverse and len(eligible) < 2 * width:
         raise ValueError(
             f"Fixed Share invers: cele {len(eligible)} numere eligibile nu permit "
-            f"două pool-uri disjuncte cu câte {scheme.n} numere."
+            f"două pool-uri disjuncte cu câte {width} numere."
         )
     direct = _TunedTicketExperts(DEFAULT_EXPERTS, objective, context)
     selected = _TunedTicketExperts(DEFAULT_EXPERTS, objective, context) if inverse else direct
@@ -421,13 +429,13 @@ def online_ticket_forecast(
         scores, bonus_score = candidates(origin)
         counted = 0
         if bonus_score is not None:
-            active = _candidate_plans(lot, recipe, scheme, scores, bonus_score, eligible, joker_size)
+            active = _candidate_plans(lot, recipe, scheme, scores, bonus_score, eligible, joker_size, width=width)
             evidence["portfolio_refinement"] = merge_refinements(evidence, *active.values())
             if inverse:
                 reference = active[direct.selected.choose()]["forecast"]
-                if lr_pool_capacity(eligible.difference(reference["pool"])) >= scheme.n:
+                if lr_pool_capacity(eligible.difference(reference["pool"])) >= width:
                     inverses = _candidate_plans(lot, recipe, scheme, scores, bonus_score,
-                                                eligible, joker_size, reference)
+                                                eligible, joker_size, reference, width=width)
                     evidence["portfolio_refinement"] = merge_refinements(evidence, *inverses.values())
                     counted = selected.observe(dates[origin], inverses, outcomes)
                 direct.observe(dates[origin], active, outcomes)
@@ -449,12 +457,12 @@ def online_ticket_forecast(
     scores, bonus_score = candidates(len(matrix))
     if bonus_score is None:
         raise ValueError("Fixed Share: fereastra de istoric nu conține bile Joker valide.")
-    active = _candidate_plans(lot, recipe, scheme, scores, bonus_score, eligible, joker_size)
+    active = _candidate_plans(lot, recipe, scheme, scores, bonus_score, eligible, joker_size, width=width)
     if inverse:
         direct_choice = active[direct.selected.choose()]
         evidence["portfolio_refinement"] = merge_refinements(evidence, direct_choice)
         reference = direct_choice["forecast"]
-        active = _candidate_plans(lot, recipe, scheme, scores, bonus_score, eligible, joker_size, reference)
+        active = _candidate_plans(lot, recipe, scheme, scores, bonus_score, eligible, joker_size, reference, width=width)
     expert = selected.selected.choose()
     played = active[expert]
     played["portfolio_refinement"] = merge_refinements(evidence, played)

@@ -1,4 +1,4 @@
-"""Generate and validate the official LR code nearest to the requested total price."""
+"""Generate the nearest official LR zone, or a certified portfolio when it dominates inside the typed amount."""
 
 import asyncio
 import logging
@@ -6,19 +6,21 @@ import hashlib
 import json
 from collections import Counter
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from math import comb, isfinite
 import sqlite3
 
 from nicegui import run, ui
 
 from covering.lr_budget import (
-    ANY_PRIZE, DEFAULT_BUDGET_LEI, FOUR_PLUS, SINGLE_SCHEME_MODE, budget_in_bani, budget_in_lei,
-    recommend_games, scheme_budget_bounds_bani,
+    ANY_PRIZE, CERTIFIED_PORTFOLIO_MODE, DEFAULT_BUDGET_LEI, FOUR_PLUS, SINGLE_SCHEME_MODE, budget_in_bani,
+    budget_in_lei, played_joker_slots, recommend_games, scheme_budget_bounds_bani, scoring_width,
+    selects_official_layout,
 )
 from covering.lr_pool_budget import positional_recipe
 from covering.lr_pool_ranking import LR_RESTRICTED_RANGE
 from covering.lr_refinement_status import merge_refinements, refinement_complete
-from loto_enterprise.core.lr_budget_forecast import budget_plan_scheme, playable_plan_order, recommend_playable_games
+from loto_enterprise.core.lr_budget_forecast import playable_plan_order, recommend_playable_games
 from loto_enterprise.core.lr_prospective import latest_validated_recommendations
 from loto_enterprise.core.lr_range_analysis import RANGES, compare_budget_ranges
 from loto_enterprise.core.lotteries import games_for_country
@@ -145,7 +147,7 @@ def _show_recommended_pools(records, game_names):
     for record in records:
         target = date.fromisoformat(record["target_day"])
         draw = f"Tragerea din {target:%d.%m.%Y}"
-        if target < date.today():
+        if target < datetime.now(ZoneInfo("Europe/Bucharest")).date():
             draw += " · tragere trecută"
         tickets = record["tickets"]
         price = record.get("price_bani")
@@ -190,6 +192,11 @@ def _show_ticket_numbers(plan, rows):
 def _ticket_details(plan, *, expanded=False, displayed_rows=None):
     rows = _ticket_rows(plan) if displayed_rows is None else displayed_rows
     with ui.expansion(f"Bilete · {plan['game_name']}", value=expanded).classes("w-full min-w-0"):
+        if plan.get("budget_mode") == CERTIFIED_PORTFOLIO_MODE:
+            ui.label(
+                "Mai multe zone oficiale, cu prețul în suma introdusă. Fiecare prag de la 4 până la bilet "
+                "este cel puțin egal cu zona unică, iar 4+ este mai mare. Câștigul este combinatoric, la extrageri uniforme."
+            ).classes("text-caption")
         if not refinement_complete(plan):
             ui.label("Selecție provizorie. Calculul a folosit bilete de rezervă. La următoarea generare se reia rafinarea.").classes("text-warning")
         if error := plan.get("forecast_error"):
@@ -564,10 +571,11 @@ def _budget_input_snapshot(forecast_inputs, game, budget_settings=None):
         recipes = {}
         for plan in recommend_games(*budget_settings, single_scheme=True):
             gid = plan["game"]
-            slots = inputs.get("joker_size", 5) if gid == "joker" else 0
-            if not plan["tickets"] or (gid == "joker" and (type(slots) is not int or not 1 <= slots <= 20)):
+            requested = inputs.get("joker_size", 5) if gid == "joker" else 0
+            slots = played_joker_slots(plan, requested) if gid == "joker" else 0
+            if not plan["tickets"] or (gid == "joker" and (type(requested) is not int or not 1 <= requested <= 20)):
                 continue
-            recipe = positional_recipe(plan, budget_plan_scheme(plan).n, slots)
+            recipe = positional_recipe(plan, scoring_width(plan), slots)
             recipes[gid] = recipe
             digest.update(json.dumps([gid, recipe.portfolio_refinement], sort_keys=True).encode())
         inputs = {**inputs, "paid_recipes": recipes}
@@ -627,7 +635,7 @@ def _generate_rebench_tickets(jobs, profiles):
         policy = config.get("selection_policy")
         plan, = _generate_selection(config["budget_lei"], config["objective"], {game: limits}, inputs,
                                     config["inverse"], selection_policy=policy, decisions=profiles,
-                                    single_scheme=config.get("budget_mode") == SINGLE_SCHEME_MODE)
+                                    single_scheme=selects_official_layout(config.get("budget_mode")))
         if plan.get("tickets") and not plan.get("forecast_error"):
             forecast = plan["forecast"]
             urns = ("selection", "joker_selection") if game == "joker" else ("selection",)
