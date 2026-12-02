@@ -2075,7 +2075,7 @@ După publicarea deciziei, Re-Bench din interfață rulează automat comparația
 
 ### Arhivele extragerilor din România
 
-Loto 6/49, Loto 5/40 și Joker folosesc exclusiv arhivele lunare de pe loto.ro. Comanda
+Actualizările curente pentru Loto 6/49, Loto 5/40 și Joker folosesc exclusiv loto.ro. Comanda
 `python scripts/analysis/rearchive_lr.py DIRECTOR_NOU` salvează răspunsurile oficiale,
 amprentele, CSV-urile cu extragerile publicate și o copie reconciliată a istoricului local.
 Opțiunea `--replay` repetă verificarea din capturile salvate. Raportul identifică separat
@@ -2083,6 +2083,12 @@ lunile indisponibile, paginile care afișează altă perioadă și rândurile f�
 lunară. La început de lună, data din antetul jocului poate fi confruntată cu numerele
 și data din ultima lună publicată. Paginile consultate sunt cele oficiale pentru
 [6/49](https://www.loto.ro/?p=3872), [5/40](https://www.loto.ro/?p=3917) și [Joker](https://www.loto.ro/?p=3899).
+
+Pentru extragerile anterioare lui 1998, `python scripts/analysis/rearchive_lr_secondary.py
+ARHIVA VERIFICARE --witnesses verificare_reviste.json` confruntă datele și ordinea
+bilelor de pe loto49.ro cu combinațiile transcrise din revistele oficiale. Scrie o
+copie separată și consemnează sursa fiecărei confirmări. Conflictele și martorii
+nedatați rămân în raport. `--replay` folosește capturile secundare salvate.
 
 ### Selecția dinamică a metodei pentru scheme LR — 2026-11-19
 
