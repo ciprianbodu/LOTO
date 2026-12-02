@@ -2733,9 +2733,9 @@ UI-ul face polling la o secunda, fara reload complet.
   ramane neatins pe disc, iar un commit manual nu-l preia pe tacute) si nu
   opreste pornirea (exit 0); refuzul se repeta la fiecare pornire, pana la
   rezolvare. O corectura voita (un rand gresit) se comite manual.
-  Fisierele acceptate se comit cu `commit --only -- <fisiere>`: verifica `main`,
-  nu include cod deja staged, iar caile explicite tin afara fisierele refuzate
-  (`--only` citește copia extrasă din index și verificată pe loto.ro pentru jocurile românești). Push-ul esuat se reincearca chiar fara
+  Pentru commit, lansatorul construiește un index Git temporar pornind de la HEAD
+  și adaugă exclusiv fișierele acceptate din copia verificată. Rulează commitul
+  din rădăcina proiectului, unde se aplică hookurile Git configurate. Push-ul esuat se reincearca chiar fara
   extrageri noi, inclusiv langa o schimbare refuzata. Inainte de push face
   `fetch`. Daca doar `_ISTORIC` a divergat si arborele e curat, commit-ul este
   repus peste `origin/main`; la conflict, `rebase --abort`. Modificarile

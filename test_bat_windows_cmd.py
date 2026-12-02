@@ -418,7 +418,12 @@ def test_history_commit_is_scoped_and_guarded():
         # Python-ul venv-ului, pentru verifica_istoric.py pe CSV-urile schimbate.
         assert len(push) == 1 and "-PythonExe" in push[0], name
     helper = (ROOT / "scripts" / "launcher_git.ps1").read_text(encoding="utf-8")
-    assert "'commit', '--only'" in helper
+    private_index = helper.index("$env:GIT_INDEX_FILE = Join-Path $historySnapshot")
+    read_tree = helper.index("@('read-tree', 'HEAD')", private_index)
+    stage_snapshot = helper.index("('--work-tree=' + $historySnapshot), 'add', '--') + $accepted", read_tree)
+    commit = helper.index("@('commit', '-m', 'auto: update istoric extrageri')", stage_snapshot)
+    restore_index = helper.index("$env:GIT_INDEX_FILE = $previousIndex", commit)
+    assert private_index < read_tree < stage_snapshot < commit < restore_index
     assert "$branch.Text -ne 'main'" in helper
     assert "LOTO_SKIP_AUTO_PUSH" in helper
     # Numai fisierele urmarite; orice nu e rand adaugat ramane local.

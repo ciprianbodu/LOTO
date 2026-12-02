@@ -1448,9 +1448,21 @@ try {
                 Write-Host '[GIT] Ce e refuzat ramane local, necomis, iar pornirea continua. O schimbare voita se verifica (git status / git diff -- _ISTORIC) si se comite manual.'
             }
             if ($accepted.Count -gt 0) {
-                # --only protects code already staged by the user from the auto-commit;
-                # explicit paths read only the validated work tree.
-                $commit = Invoke-LotoGit -GitArgs (@(('--work-tree=' + $historySnapshot), 'commit', '--only', '-m', 'auto: update istoric extrageri', '--') + $accepted)
+                # The private index starts at HEAD, independently of other staged work.
+                # Stage only verified bytes, then run hooks from the real project root.
+                $previousIndex = $env:GIT_INDEX_FILE
+                try {
+                    $env:GIT_INDEX_FILE = Join-Path $historySnapshot 'commit.index'
+                    $commit = Invoke-LotoGit -GitArgs @('read-tree', 'HEAD')
+                    if ($commit.Code -eq 0) {
+                        $commit = Invoke-LotoGit -GitArgs (@(('--work-tree=' + $historySnapshot), 'add', '--') + $accepted)
+                    }
+                    if ($commit.Code -eq 0) {
+                        $commit = Invoke-LotoGit -GitArgs @('commit', '-m', 'auto: update istoric extrageri')
+                    }
+                } finally {
+                    $env:GIT_INDEX_FILE = $previousIndex
+                }
                 if ($commit.Text) { Write-Host $commit.Text }
                 if ($commit.Code -ne 0) {
                     # Extragerile acceptate ies din index (raman pe disc si se reiau la
