@@ -24,10 +24,10 @@ from loto_enterprise.core.lr_budget_forecast import playable_plan_order, recomme
 from loto_enterprise.core.lr_played_portfolio import ticket_codes
 from loto_enterprise.core.lr_prospective import latest_validated_recommendations
 from loto_enterprise.core.lr_range_analysis import RANGES, compare_budget_ranges
-from loto_enterprise.core.lotteries import games_for_country
+from loto_enterprise.core.lotteries import games_for_country, require_lottery
 from loto_enterprise.core.lr_ticket_experts import ONLINE_TICKET_EXPERTS
 from loto_enterprise.core.ro_text import count, lei_text
-from ui_lr_portfolio import _percent, _price
+from ui_lr_portfolio import _percent, _price, lr_layout_label
 from ui_lr_rebench import lr_rebench_decisions
 from ui_shared import report_restricted_range
 
@@ -112,18 +112,29 @@ def _ticket_validation(plan, result, *, auto_job=None):
     return evidence
 
 
+def _ticket_hit_counts(summary, game, first_threshold):
+    maximum = require_lottery(game, "RO").pick_n
+    return " · ".join(
+        f"{k}+ · {summary[f'ticket_{k}plus']}/{summary['evaluated']}"
+        for k in range(first_threshold, maximum + 1) if f"ticket_{k}plus" in summary
+    )
+
+
 def _show_ticket_validation(evidence):
     summary, settings = evidence["summary"], evidence["settings"]
     daily = settings.get("replay_policy") == "daily" or settings.get("selection_policy") == ONLINE_TICKET_EXPERTS
     policy = "selecția refăcută zilnic" if daily else "metoda fixată înaintea testului"
+    layout = lr_layout_label({"scheme": evidence["scheme_code"], **settings}, evidence)
     ui.label(
-        f"Validare istorică · {policy} · {_date_label(summary['first_date'])} – {_date_label(summary['last_date'])}"
+        f"Validare istorică · {layout} · {policy} · {_date_label(summary['first_date'])} – {_date_label(summary['last_date'])}"
     ).classes("text-subtitle2 text-weight-bold")
     ui.label(
         f"4+ pe aceeași variantă LR jucată atunci · {_rate_label(summary['ticket_4plus'], summary['evaluated'])} "
         "extrageri. "
         f"4+ în pool · {_rate_label(summary['pool_4plus'], summary['evaluated'])}."
     ).classes("text-body2")
+    if higher := _ticket_hit_counts(summary, evidence["game"], 5):
+        ui.label(f"Extrageri cu mai multe potriviri pe aceeași variantă · {higher}").classes("text-body2")
     if settings["objective"] != FOUR_PLUS:
         ui.label(
             f"Obiectiv · {_OBJECTIVES[settings['objective']]} · "
@@ -182,6 +193,12 @@ def _show_recommended_pools(records, game_names):
                         with ui.row().classes("items-center gap-2").props('role="group" aria-label="Urna 2 pe bilet"'):
                             ui.label("Urna 2 · pe bilet").classes("text-caption")
                             ui.label(str(joker)).classes("lr-pool-ball")
+            summary = (record.get("walk_forward") or {}).get("summary") or {}
+            if summary.get("evaluated") and "ticket_4plus" in summary:
+                period = f"{_date_label(summary['first_date'])} – {_date_label(summary['last_date'])}"
+                ui.label(f"Istoricul acestei recomandări · {period}").classes("text-caption")
+                ui.label("Extrageri cu potriviri pe aceeași variantă LR · "
+                         + _ticket_hit_counts(summary, record["game"], 4)).classes("text-body2")
 
 
 def _show_ticket_numbers(plan, rows):
@@ -934,6 +951,9 @@ def lr_budget_panel(
                 ).bind_visibility_from(
                     game, "value", backward=lambda selected, game_id=lot.game_id: selected in ("all", game_id),
                 )
+        if on_request_recommendation is not None:
+            ui.label("Butonul verifică Re-Bench pentru jocul și setările alese, apoi rulează validarea "
+                     "walk-forward. Un Re-Bench compatibil cu istoricul actual se reutilizează.").classes("text-caption")
         generate = ui.button(
             "Generează recomandarea", icon="confirmation_number", color="positive",
         ).props("no-caps aria-busy=false").classes("w-full sm:w-auto sm:ml-auto")
@@ -1358,7 +1378,8 @@ def lr_budget_panel(
                     plans_by_game = {plan["game"]: plan for plan in plans}
                     pools = [
                         {**entry, "tickets": plans_by_game[entry["game"]]["tickets"],
-                         "price_bani": plans_by_game[entry["game"]]["price_bani"]}
+                         "price_bani": plans_by_game[entry["game"]]["price_bani"],
+                         "walk_forward": plans_by_game[entry["game"]].get("walk_forward")}
                         for entry in registered
                     ]
                     recommendation_state[_LATEST_POOLS] = pools

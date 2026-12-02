@@ -70,10 +70,15 @@ def _draw_table(draws, inverse, joker):
     columns = [{"name": key, "field": key, "label": label, "align": "left"} for key, label in fields]
     page_size = 10
 
+    all_indices = range(len(draws))
+    hits = [i for i, draw in enumerate(draws) if (draw.get("ticket_hits") or 0) >= 4]
+    indices = all_indices
+    only_hits = ui.checkbox(f"Arată doar extragerile cu 4+ pe aceeași variantă ({len(hits)})")
+
     def rows(page):
-        start = len(draws) - (page - 1) * page_size
+        start = len(indices) - (page - 1) * page_size
         output = []
-        for index in range(start - 1, max(0, start - page_size) - 1, -1):
+        for index in reversed(indices[max(0, start - page_size):start]):
             draw = draws[index]
             row = {key: draw.get(key) if draw.get(key) is not None else "—" for key, _ in fields}
             row.update(id=index, date=_date(draw.get("date")))
@@ -90,14 +95,26 @@ def _draw_table(draws, inverse, joker):
 
     table = ui.table(columns=columns, rows=rows(1), row_key="id", pagination={"rowsPerPage": 0})
     table.props("dense flat hide-bottom").classes("w-full max-w-full")
-    pages = (len(draws) + page_size - 1) // page_size
-    if pages > 1:
-        def change_page(event):
-            table.rows = rows(int(event.value))
 
-        ui.pagination(1, pages, value=1, direction_links=True, on_change=change_page).props(
-            'max-pages=6 aria-label="Pagina extragerilor validate"'
-        )
+    def change_page(event):
+        table.rows = rows(int(event.value))
+
+    pages = max(1, (len(draws) + page_size - 1) // page_size)
+    pager = ui.pagination(1, pages, value=1, direction_links=True, on_change=change_page).props(
+        'max-pages=6 aria-label="Pagina extragerilor validate"'
+    )
+    pager.set_visibility(pages > 1)
+    table.props('no-data-label="Nicio extragere cu 4+ pe aceeași variantă."')
+
+    def change_filter(event):
+        nonlocal indices
+        indices = hits if event.value else all_indices
+        pager.max = max(1, (len(indices) + page_size - 1) // page_size)
+        pager.set_value(1)
+        pager.set_visibility(pager.max > 1)
+        table.rows = rows(1)
+
+    only_hits.on_value_change(change_filter)
 
 
 def _game_result(entry):
@@ -210,7 +227,7 @@ def _game_result(entry):
                     fallback = " · metodă de rezervă" if decision.get("fallback") else ""
                     ui.label(f"{title} · {names}{fallback}").classes("text-caption")
         if draws := result.get("draws"):
-            with ui.expansion("Extrageri și bilete verificate").classes("w-full min-w-0"):
+            with ui.expansion(f"Extrageri și bilete verificate · {lr_layout_label(settings, result)}").classes("w-full min-w-0"):
                 _draw_table(draws, result["inverse"], bool(lot.bench_key_urna2))
 
 

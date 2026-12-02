@@ -338,6 +338,7 @@ def submit_generation(
             STATE["wf_status"] = ""
             STATE["active_job_id"] = job_id
             STATE["_result_job_id"] = None
+            STATE["_result_job_finished"] = ""
             STATE["_job_notice"] = None
             STATE["job_start_time"] = time.time()
             STATE["job_elapsed"] = None
@@ -2800,9 +2801,12 @@ def _render_virtual_history(records=None, *, show_status: bool = True) -> None:
                 if lr_meta.get("lr_scheme_code") is None and (record.get("task") or {}).get("lr_scheme_code") is not None:
                     lr_meta.update(lr_scheme_code=record["task"]["lr_scheme_code"], pool_size=record["pool"])
                 lr_lines = _lr_history_lines(record["game"], lr_meta) if simulated and not record.get("lr_reference_only") else []
-                system_note = ("schemă LR" if lr_lines else "referință sistem complet virtual" if record.get("lr_reference_only")
+                system_note = (f"Cod LR {lr_meta['lr_scheme_code']}" if lr_lines and lr_meta.get("lr_scheme_code") is not None
+                               else "schemă LR" if lr_lines else "referință sistem complet virtual" if record.get("lr_reference_only")
                                else f"garanție inițială {record['guarantee']}")
                 ui.label(f"{record['name']} · pool cerut {record['pool']} · {system_note} · fereastră cerută {record['depth']}%").classes("text-bold")
+                if record.get("source"):
+                    ui.label(f"Istoric Re-Bench general · {record['source']}").classes("text-caption")
                 for line in lr_lines:
                     ui.label(line).classes("text-caption")
                 if lr_lines and (record.get("task") or {}).get("dynamic_method") is True:
@@ -3128,7 +3132,8 @@ def _complete_live_generation(job_id, row):
             STATE["job_elapsed"] = time.time() - STATE["job_start_time"]
         generation_epoch = STATE.get("_cancellation_epoch", 0)
         STATE.update(results=payload, result_sources=sources, results_recovered=None,
-                     active_job_id=None, results_dirty=True, _result_job_id=job_id, _job_notice=None)
+                     active_job_id=None, results_dirty=True, _result_job_id=job_id,
+                     _result_job_finished=_completed_local_text(row), _job_notice=None)
         try:
             snapshot = _mail_snapshot_inputs(payload, sources)
         except Exception as exc:
@@ -3307,13 +3312,14 @@ def status_panel() -> None:
             # Rezultate recuperate dintr-o sesiune anterioară (job vechi, neprelucrat la
             # momentul lui) → avertizăm CLAR: nu sunt din rularea curentă.
             ui.label(
-                f"⚠️ Rezultate RECUPERATE dintr-o sesiune anterioară ({rec}) — "
-                "verifică data extragerii înainte să joci; re-rulează pentru numere noi."
+                f"Generare generală recuperată dintr-o sesiune anterioară · {rec}."
             ).classes("text-warning text-bold")
         else:
-            ui.label("✅ Ultima generare e gata (vezi mai jos).").classes(
-                "text-positive"
-            )
+            job = STATE.get("_result_job_id")
+            details = [f"job #{job}"] if job else []
+            if finished := STATE.get("_result_job_finished"):
+                details.append(finished)
+            ui.label(" · ".join(["Generare generală încheiată", *details])).classes("text-positive")
     else:
         ui.label(
             "Generator disponibil."
@@ -5247,9 +5253,16 @@ def main_page() -> None:
                 on_replay_change=lambda value: lr_choices.update(replay_policy=value),
                 depth_control=lambda: _walk_forward_depth_selector("Istoric pentru validarea walk-forward LR"),
             )
-        results_panel()
-        history_windows_panel()
-        nested_wfv_panel(_cc)
+        general = (ui.expansion("Rulări generale și rezultate recuperate", value=False)
+                   if budget_slider is not None else ui.column())
+        with general.classes("w-full min-w-0"):
+            if budget_slider is not None:
+                ui.label("Această secțiune conține analizele generatorului general și ale Re-Bench-ului general. "
+                         "Fiecare istoric folosește schema și extragerile din rularea indicată.").classes("text-caption")
+                ui.link("Vezi ultima validare a recomandării pe buget", "#lr-walk-forward")
+            results_panel()
+            history_windows_panel()
+            nested_wfv_panel(_cc)
         if budget_slider is not None:
             lr_portfolio_panel(_lr_scheme_for("6/49").code)
         with ui.expansion("🛠 Consolă DEBUG / Loguri (live)", value=False).classes(
@@ -5433,6 +5446,7 @@ def _recover_completed_job(*, allow_finalize: bool = True) -> None:
         STATE["result_sources"] = _result_sources_from_job(last)
         STATE["results_recovered"] = f"job #{jid} · {when}"
         STATE["_result_job_id"] = jid
+        STATE["_result_job_finished"] = when
     try:
         _load_cached_walk_forward()
     except Exception as exc:  # noqa: BLE001

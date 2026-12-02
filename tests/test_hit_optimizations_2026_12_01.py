@@ -145,6 +145,7 @@ def test_ui_ticket_validation_checks_certified_portfolio_price_and_variants():
         "source": "loto_6_49.csv",
         "history_hash": "h123",
         "scheme_code": 57,
+        "ticket_codes": [[49, 57]],
         "price_bani": plan["price_bani"],
         "variants": plan["variants"],
         "settings": {"budget_mode": CERTIFIED_PORTFOLIO_MODE, "scheme": 57, "budget_lei": 350, "restricted": False},
@@ -154,6 +155,8 @@ def test_ui_ticket_validation_checks_certified_portfolio_price_and_variants():
     assert evidence["price_bani"] == plan["price_bani"]
     assert evidence["variants"] == plan["variants"]
 
-    tampered = {**valid_result, "price_bani": 24050}
-    with pytest.raises(ValueError, match="Portofoliul, costul sau numărul de variante"):
-        ui_lr_budget._ticket_validation(plan, tampered)
+    assert evidence["ticket_codes"] == [[49, 57]]
+
+    for change in ({"price_bani": 24050}, {"variants": 30}, {"ticket_codes": [[50, 57]]}):
+        with pytest.raises(ValueError, match="Portofoliul, costul sau numărul de variante"):
+            ui_lr_budget._ticket_validation(plan, {**valid_result, **change})
