@@ -11,6 +11,7 @@ from covering.lr_pool_ranking import LR_MAX_CONSECUTIVE_RUN
 from loto_enterprise.core.lotteries import require_lottery
 from loto_enterprise.core.lr_ticket_experts import ONLINE_TICKET_EXPERTS
 from lr_walk_forward_run import cancel_lr_walk_forward, lr_walk_forward_progress, lr_walk_forward_snapshot
+from ui_lr_portfolio import lr_layout_label
 from ui_shared import report_restricted_range
 
 logger = logging.getLogger(__name__)
@@ -111,7 +112,7 @@ def _game_result(entry):
         ui.label(f"{_choices(settings, result)} · {entry['source']}").classes("text-body2")
         selector = "dinamic" if settings["dynamic"] else "fix"
         lookback = settings["lookback"] or 100
-        code = f"Cod LR {settings['scheme']}"
+        code = lr_layout_label(settings, result)
         if "variants" in result and "price_bani" in result:
             price = f"{result['price_bani'] / 100:.2f}".replace(".", ",")
             variants = "1 variantă" if result["variants"] == 1 else f"{result['variants']} variante"

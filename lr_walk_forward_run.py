@@ -15,7 +15,9 @@ from zoneinfo import ZoneInfo
 
 from nicegui import run
 
+from covering.lr_budget import CERTIFIED_PORTFOLIO_MODE
 from covering.lr_pool_ranking import LR_RESTRICTED_RANGE
+from loto_enterprise.core.lr_played_portfolio import ticket_codes
 from loto_enterprise.core.lotteries import require_lottery
 from runtime_paths import RUNTIME_ROOT
 from ui_shared import atomic_write_json
@@ -158,10 +160,26 @@ def _validated_games(finished):
                 or not all(type(value) is int for value in (scored, evaluated, hits))
                 or evaluated < 1 or not (0 <= hits <= evaluated <= scored <= len(draws))):
             continue
+        codes = None
+        if settings.get("budget_mode") == CERTIFIED_PORTFOLIO_MODE:
+            played = [row for row in draws if isinstance(row, dict) and not row.get("error")]
+            if len(played) != scored:
+                continue
+            try:
+                codes = ticket_codes(played[0]["tickets"])
+                if (result.get("ticket_codes", codes) != codes or not all(codes) or sum(map(len, codes)) < 2
+                        or any(type(code) is not int for ticket in codes for code in ticket)
+                        or any(ticket_codes(row["tickets"]) != codes
+                               or row["paid_variants"] != result["variants"]
+                               or row["price_bani"] != result["price_bani"] for row in played)):
+                    continue
+            except (TypeError, KeyError):
+                continue
         validated[game] = {
             "game": game, "source": entry["source"], "settings": settings, "scheme_code": result["scheme_code"],
             "history_hash": result["history_hash"], "finished_at": finished["finished_at"], "summary": summary,
             "price_bani": result.get("price_bani"), "variants": result.get("variants"),
+            **({"ticket_codes": codes} if codes is not None else {}),
         }
     return validated
 

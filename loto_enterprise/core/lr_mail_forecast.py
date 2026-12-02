@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from covering.lr_budget import DEFAULT_BUDGET_LEI, FOUR_PLUS, selects_official_layout
+from covering.lr_budget import DEFAULT_BUDGET_LEI, FOUR_PLUS, official_layout_options
 from covering.lr_pool_ranking import LR_RESTRICTED_RANGE
 from loto_enterprise.core.lr_budget_forecast import recommend_playable_games
 
@@ -52,7 +52,7 @@ def prepare_inverse_mail_pools(
             generated={lot.game_id: (filename, data)}, pool_codes={}, dynamic=dynamic, lookback=lookback,
             joker_size=len(bonus) or joker_size, hit_target=data.get("bench_hit_target", hit_target),
             inverse=True, number_range=LR_RESTRICTED_RANGE, exclude_generated_pool=True,
-            single_scheme=selects_official_layout(budget_mode),
+            **official_layout_options(budget_mode),
         )
         if not plans:
             raise ValueError("Nu există o schemă oficială disponibilă pentru cererea din job.")

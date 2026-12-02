@@ -43,6 +43,11 @@ def selects_official_layout(mode):
     return True
 
 
+def official_layout_options(mode):
+    """Replay the recorded one-zone or certified multi-zone budget rule."""
+    return {"single_scheme": selects_official_layout(mode), "allow_portfolio": mode == CERTIFIED_PORTFOLIO_MODE}
+
+
 def scheme_price_bani(lot, scheme) -> int:
     """Cost of every variant in one official zone, including its physical ticket fee."""
     return cost_bani(scheme.size, 1, round(lot.price * 100), lot.per_ticket)
@@ -400,9 +405,9 @@ def _best_certified_portfolio(lot, scheme, budget_bani) -> dict | None:
 
 
 def recommend_games(
-    budget_lei: int | float, objective: str, game_id: str | None = None, *, single_scheme=False,
+    budget_lei: int | float, objective: str, game_id: str | None = None, *, single_scheme=False, allow_portfolio=True,
 ) -> list[dict]:
-    """Rank playable Romanian LR plans by their exact per-draw probability."""
+    """Rank plans by exact probability. Manual official selection pins the nearest single zone."""
     from covering import lr_schemes
     refresh_catalog(lr_schemes.LR_DIR)
     budget_bani = budget_in_bani(budget_lei)
@@ -424,7 +429,7 @@ def recommend_games(
         if single_scheme:
             plan = _single_scheme_plan(lot, budget_bani, objective)
             mode = SINGLE_SCHEME_MODE
-            if objective == FOUR_PLUS:
+            if allow_portfolio and objective == FOUR_PLUS:
                 scheme, _price = nearest_single_scheme(lot, budget_bani)
                 candidate = _best_certified_portfolio(lot, scheme, budget_bani)
                 if candidate is not None and _portfolio_dominates(lot, scheme, candidate, budget_bani):

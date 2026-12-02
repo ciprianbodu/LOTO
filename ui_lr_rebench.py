@@ -19,7 +19,7 @@ from nicegui import run, ui
 from covering.lr_pool_ranking import LR_MAX_CONSECUTIVE_RUN, LR_RESTRICTED_RANGE
 from covering.lr_refinement_status import merge_refinements, refinement_complete
 from loto_enterprise.core.ro_text import lei_text
-from covering.lr_budget import CERTIFIED_PORTFOLIO_MODE, SINGLE_SCHEME_MODE, recommend_games
+from covering.lr_budget import CERTIFIED_PORTFOLIO_MODE, SINGLE_SCHEME_MODE, official_layout_options, recommend_games
 from covering.lr_selection import resolve_lr_scheme
 from loto_enterprise.benchmark.lr_hypotheses import benchmark_lr_hypotheses
 from loto_enterprise.benchmark.lr_provenance import lr_semantics
@@ -27,6 +27,7 @@ from loto_enterprise.core.lotteries import require_lottery
 from loto_enterprise.core.lr_range_analysis import compare_budget_ranges
 from process_lock import file_lock
 from runtime_paths import RUNTIME_ROOT
+from ui_lr_portfolio import lr_layout_label
 from ui_shared import atomic_write_json, report_restricted_range
 
 
@@ -200,6 +201,7 @@ def _compact_profile(entry, finished_at):
         "result": {
             "game": game, "scheme_code": scheme, "history_hash": history_hash, "history_rows": history_rows,
             "semantics": result["semantics"],
+            **({"ticket_codes": result["ticket_codes"]} if "ticket_codes" in result else {}),
             **({"budget_mode": result["budget_mode"]} if "budget_mode" in result else {}),
             **({"restricted_range": result["restricted_range"]} if "restricted_range" in result else {}),
             **({"portfolio_refinement": result["portfolio_refinement"]} if "portfolio_refinement" in result else {}),
@@ -384,7 +386,7 @@ def reusable_lr_profiles(jobs):
             from covering.lr_budget import played_joker_slots, scoring_width
 
             scheme = resolve_lr_scheme(lot.geometry, options["scheme"])
-            layout, = recommend_games(options["budget_lei"], options["objective"], game, single_scheme=True)
+            layout, = recommend_games(options["budget_lei"], options["objective"], game, **official_layout_options(options["budget_mode"]))
             slots = played_joker_slots(layout, options["joker_size"]) if lot.geo.second else 0
             recipe = positional_recipe(layout, scoring_width(layout), slots)
             for profile in matches:
@@ -436,6 +438,7 @@ def _decision_summary(entry, finished_at):
     return {"game": entry["game"], "source": entry.get("source"), "settings": settings,
             "finished_at": finished_at, "as_of": result.get("as_of"), "history_rows": result.get("history_rows"),
             "history_hash": result.get("history_hash"), "signature": signature,
+            **({"ticket_codes": result["ticket_codes"]} if "ticket_codes" in result else {}),
             "max_consecutive_run": result.get("max_consecutive_run"), "urns": urns}
 
 
@@ -771,8 +774,8 @@ def _report_compatibility(entry, source_for):
     layout = None
     if settings.get("budget_lei") is not None:
         if settings.get("budget_mode") not in (SINGLE_SCHEME_MODE, CERTIFIED_PORTFOLIO_MODE):
-            return "Raport istoric cu plafon de cost. Reia Re-Bench pentru recomandarea cu un singur cod."
-        layout, = recommend_games(settings["budget_lei"], settings["objective"], lot.game_id, single_scheme=True)
+            return "Raport istoric cu plafon de cost. Reia Re-Bench pentru recomandarea de bilete LR."
+        layout, = recommend_games(settings["budget_lei"], settings["objective"], lot.game_id, **official_layout_options(settings["budget_mode"]))
     signature = lr_semantics(lot, resolve_lr_scheme(lot.geometry, settings["scheme"]), settings["hit_target"], layout=layout)
     if result.get("semantics") != signature:
         return "Raport istoric. Regulile sau schema diferă. Rulează din nou Re-Bench pentru a folosi decizia."
@@ -797,9 +800,9 @@ def _game_report(entry, source_for=None):
                      f"extrageri cu obiectiv atins ({chosen['first_date']} – {chosen['last_date']}).").classes("text-caption")
         elif settings.get("auto_options"):
             ui.label("Auto · selecție indisponibilă pentru acest joc.").classes("text-warning")
-        if not settings.get("auto_options") or chosen:
-            ui.label(f"Cod LR {settings['scheme']} · Metodă {mode.lower()} · {scope}").classes("text-body2")
         result = entry.get("result") or {}
+        if not settings.get("auto_options") or chosen:
+            ui.label(f"{lr_layout_label(settings, result)} · Metodă {mode.lower()} · {scope}").classes("text-body2")
         if result:
             notice = ui.label().classes("text-warning")
             if result.get("semantics"):
@@ -854,7 +857,7 @@ def _historical_decision(summary):
         return
     scope = f"{bounds[0]}–{bounds[1]}" if settings.get("restricted") else "Baza completă"
     finished = datetime.fromisoformat(summary["finished_at"]).strftime("%d.%m.%Y, %H:%M")
-    with ui.expansion(f"{finished} · {summary['game']} · Cod LR {settings.get('scheme')} · {method} · {scope}").classes("w-full"):
+    with ui.expansion(f"{finished} · {summary['game']} · {lr_layout_label(settings, summary)} · {method} · {scope}").classes("w-full"):
         ui.label(f"{summary['source']} · Ultima extragere {_date_text(summary.get('as_of'))}").classes("text-caption")
         if not summary.get("signature"):
             ui.label("Decizie istorică fără semnătura regulilor.").classes("text-warning")

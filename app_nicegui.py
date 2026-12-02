@@ -4321,12 +4321,21 @@ def _apply_budget_plan(plans):
         _save_settings()
 
 
-def _lr_rebench_jobs(choices, amount, *, sync_pool=False):
+def _lr_budget_layouts(choices, amount):
     from covering.lr_budget import recommend_games
-    from loto_enterprise.core.lr_budget_forecast import budget_plan_scheme
 
     selected = choices["lr_budget_game"]
-    plans = recommend_games(amount, FOUR_PLUS, None if selected == "all" else selected, single_scheme=True)
+    return recommend_games(
+        amount, FOUR_PLUS, None if selected == "all" else selected,
+        single_scheme=True, allow_portfolio=bool(choices.get("lr_auto_options_val")),
+    )
+
+
+def _lr_rebench_jobs(choices, amount, *, sync_pool=False, plans=None):
+    from loto_enterprise.core.lr_budget_forecast import budget_plan_scheme
+
+    if plans is None:
+        plans = _lr_budget_layouts(choices, amount)
     if sync_pool:
         # The budget preview may still be running when the user clicks Re-Bench.
         _apply_budget_plan(plans)
@@ -4400,7 +4409,14 @@ async def _run_selected_rebench(choices, amount, on_scoped, *, generate_ticket=N
 
     try:
         on_scoped()
-        jobs = _lr_rebench_jobs(selection, amount, sync_pool=True)
+        if selection.get("lr_auto_options_val"):
+            plans = await asyncio.to_thread(_lr_budget_layouts, selection, amount)
+            if not current():
+                stopped()
+                return
+            jobs = _lr_rebench_jobs(selection, amount, sync_pool=True, plans=plans)
+        else:
+            jobs = _lr_rebench_jobs(selection, amount, sync_pool=True)
         if general:
             STATE["_lr_ticket_flow_stage"] = "general"
             STATE["_lr_ticket_flow_status"] = "Se evaluează catalogul general înainte de Re-Bench pentru bilet."
@@ -4533,7 +4549,7 @@ def _lr_scope_text(choices):
     game = choices["lr_budget_game"]
     name = "Toate jocurile" if game == "all" else _LOT.require_lottery(game, _LOT.RO).name
     if choices.get("lr_auto_options_val"):
-        return f"{name} · Auto · alegere separată pentru fiecare joc"
+        return f"{name} · Auto · scheme LR și opțiuni alese pentru fiecare joc"
     method = "Metoda inversă" if choices["lr_inverse_val"] else "Metoda normală"
     if "lr_auto_options_val" in choices:
         base = LR_RESTRICTED_LABEL if choices["lr_restricted_val"] else "Baza completă"
@@ -4703,8 +4719,6 @@ def main_page() -> None:
         _cc_name = _country_label(_cc)
         budget_slider = budget_entry = None
         if _cc == _LOT.RO:
-            from covering.lr_budget import recommend_games
-
             budget_slider, budget_entry = lr_budget_slider(SETTINGS.get("lr_budget_lei"), with_entry=True)
             def use_scheme_budget(amount):
                 nonlocal selection_revision
@@ -4720,9 +4734,8 @@ def main_page() -> None:
                     _save_settings()
 
             budget_objective = _budget_objective()
-            budget_game = lr_choices["lr_budget_game"]
-            _apply_budget_plan(recommend_games(budget_slider.value, budget_objective,
-                                              None if budget_game == "all" else budget_game, single_scheme=True))
+            if not lr_choices["lr_auto_options_val"]:
+                _apply_budget_plan(_lr_budget_layouts(lr_choices, budget_slider.value))
             def return_to_recommendation():
                 drawer.hide()
                 focus_control(budget_access)
@@ -4932,13 +4945,13 @@ def main_page() -> None:
             ).props('label-always markers aria-label="Pool Joker (Urna 2)"').classes("w-full")
             _pool_inputs.append(_bind_save(joker_pool_slider, joker_pool_key))
             ui.label(
-                "Numere afișate în ordinea scorului Urnei 2. Prima bilă se folosește pe toate "
-                "variantele schemei LR."
+                "Fiecare zonă folosește o singură bilă Joker pentru toate variantele sale. "
+                "La o recomandare cu mai multe zone, găsești bila fiecărei zone lângă numerele de jucat."
             ).classes("text-caption text-grey")
             ui.label(
                 "Glisoarele de cod LR aleg scheme oficiale complete. Codurile cu "
                 "același număr de numere au poziții distincte, în ordinea costului. "
-                "Suma orientativă selectează pentru fiecare joc codul LR cel mai apropiat ca preț total, inclusiv taxa. "
+                "În Auto, glisorul indică schema de referință. Toate zonele alese apar la recomandare. "
                 "Când alegi manual un cod LR, bugetul preia prețul acestuia cu taxa inclusă. "
                 "Un cod mai scump sau un pool mai mare nu garantează șanse mai mari la toate pragurile."
             ).classes("text-caption text-grey")

@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from covering.lr_budget import (
-    ANY_PRIZE, played_joker_slots, recommend_games, scoring_width, selects_official_layout,
+    ANY_PRIZE, official_layout_options, played_joker_slots, recommend_games, scoring_width,
 )
 from covering.lr_catalog_cache import catalog_cache
 from covering.lr_pool_budget import positional_recipe, restrict_to_pool
@@ -254,7 +254,7 @@ def compare_budget_ranges(
     lot = require_lottery(game_id, "RO")
     if selection_policy not in (None, ONLINE_TICKET_EXPERTS):
         raise ValueError(f"Politică de selecție LR necunoscută: {selection_policy!r}.")
-    plans = recommend_games(budget_lei, objective, game_id, single_scheme=selects_official_layout(budget_mode))
+    plans = recommend_games(budget_lei, objective, game_id, **official_layout_options(budget_mode))
     if not plans or not plans[0]["tickets"]:
         raise ValueError("Bugetul nu produce bilete LR pentru comparația bazelor.")
     plan, = plans

@@ -328,13 +328,17 @@ def benchmark_lr_hypotheses(
     refresh_catalog(lr_schemes.LR_DIR)
     scheme = resolve_lr_scheme(lot.geometry, getattr(scheme, "code", scheme))
     layout = None
+    budget_details = {"budget_mode": budget_mode} if budget_mode else {}
     if budget_lei is not None or objective is not None or budget_mode is not None:
-        from covering.lr_budget import recommend_games, selects_official_layout
+        from covering.lr_budget import CERTIFIED_PORTFOLIO_MODE, official_layout_options, recommend_games
         from loto_enterprise.core.lr_budget_forecast import budget_plan_scheme
-        official = selects_official_layout(budget_mode)
-        layout, = recommend_games(budget_lei, objective, game_id, single_scheme=official)
-        if official and budget_plan_scheme(layout).code != scheme.code:
+        layout, = recommend_games(budget_lei, objective, game_id, **official_layout_options(budget_mode))
+        if budget_mode is not None and (layout.get("budget_mode") != budget_mode
+                                        or budget_plan_scheme(layout).code != scheme.code):
             raise ValueError("Codul LR nu corespunde sumei orientative pentru Re-Bench.")
+        if budget_mode == CERTIFIED_PORTFOLIO_MODE:
+            from loto_enterprise.core.lr_played_portfolio import ticket_codes
+            budget_details["ticket_codes"] = ticket_codes(layout["tickets"])
     semantics = lr_semantics(lot, scheme, hit_target, layout=layout)
     source = (Path(lot.csv).name, history) if isinstance(history, pd.DataFrame) else history
     engine = _forecast_engine(lot, source, 0)
@@ -392,7 +396,7 @@ def benchmark_lr_hypotheses(
     return {
         "game": game_id, "scheme_code": scheme.code,
         "semantics": semantics, "portfolio": portfolio,
-        **({"budget_mode": budget_mode} if budget_mode else {}),
+        **budget_details,
         **({"portfolio_refinement": portfolio["portfolio_refinement"]} if portfolio and "portfolio_refinement" in portfolio else {}),
         "max_consecutive_run": LR_MAX_CONSECUTIVE_RUN, "restricted_range": list(LR_RESTRICTED_RANGE),
         "history_hash": engine.audit["hash"], "history_rows": len(matrix),

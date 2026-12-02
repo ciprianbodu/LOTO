@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from covering.lr_budget import (
-    ANY_PRIZE, played_joker_slots, recommend_games, scoring_width, selects_official_layout,
+    ANY_PRIZE, CERTIFIED_PORTFOLIO_MODE, official_layout_options, played_joker_slots, recommend_games, scoring_width,
 )
 from covering.lr_pool_budget import positional_recipe, restrict_to_pool
 from covering.lr_pool_ranking import LR_MAX_CONSECUTIVE_RUN, LR_RESTRICTED_RANGE, lr_pool_capacity, rank_lr_pool
@@ -26,7 +26,7 @@ from loto_enterprise.core.draw_validation import valid_draw_matrix
 from loto_enterprise.core.history import history_dates, training_cutoffs
 from loto_enterprise.core.lotteries import require_lottery
 from loto_enterprise.core.lr_budget_forecast import _forecast_engine, _profile_scores, _same_profile_recipe, budget_plan_scheme, main_pool_shortfall
-from loto_enterprise.core.lr_played_portfolio import expand_plan, grade_draw, layout_identity
+from loto_enterprise.core.lr_played_portfolio import expand_plan, grade_draw, layout_identity, ticket_codes
 from loto_enterprise.core.lr_range_analysis import compare_budget_ranges
 from loto_enterprise.core.ranking import rank_by_score
 
@@ -187,10 +187,10 @@ def validate_lr_walk_forward(
         raise ValueError("Protocolul walk-forward trebuie să fie fixed sau daily.")
     daily = replay_policy == "daily" or selection_policy == "online_ticket_experts"
     lot = require_lottery(game_id, "RO")
-    official = selects_official_layout(budget_mode)
-    plan, = recommend_games(budget_lei, objective, game_id, single_scheme=official)
+    layout_options = official_layout_options(budget_mode)
+    plan, = recommend_games(budget_lei, objective, game_id, **layout_options)
     scheme = resolve_lr_scheme(lot.geometry, getattr(scheme, "code", scheme))
-    if budget_plan_scheme(plan).code != scheme.code:
+    if plan.get("budget_mode") != budget_mode or budget_plan_scheme(plan).code != scheme.code:
         raise ValueError("Codul LR nu corespunde planului pentru buget și obiectiv.")
     played_width = scoring_width(plan)
     played_slots = played_joker_slots(plan, joker_size) if lot.geo.second else 0
@@ -339,7 +339,7 @@ def validate_lr_walk_forward(
                         budget_lei, objective, game_id, prefix, pool_codes={game_id: scheme.code},
                         lookback=lookback, dynamic=dynamic, joker_size=joker_size, inverse=inverse,
                         hit_target=hit_target, number_range=LR_RESTRICTED_RANGE if daily_restricted else None,
-                        paid_recipes={game_id: recipe}, single_scheme=official, **options)
+                        paid_recipes={game_id: recipe}, **layout_options, **options)
                 forecast = daily_plan.get("forecast")
                 if not forecast or not daily_plan["tickets"]:
                     raise ValueError(daily_plan.get("forecast_error", "Bugetul nu produce bilete LR."))
@@ -422,6 +422,7 @@ def validate_lr_walk_forward(
                     "folosind exclusiv extragerile din zilele anterioare. Extragerile speciale au același prefix.")
     return {
         "game": game_id, "scheme_code": scheme.code, "history_hash": engine.audit["hash"], "history_rows": len(matrix),
+        **({"ticket_codes": ticket_codes(layout["tickets"])} if budget_mode == CERTIFIED_PORTFOLIO_MODE else {}),
         "as_of": day_labels[-1], "training_end": day_labels[start - 1], "depth": depth,
         "inverse": bool(inverse), "restricted": bool(restricted), "requested_restricted": requested_restricted,
         "max_consecutive_run": LR_MAX_CONSECUTIVE_RUN, "restricted_range": list(LR_RESTRICTED_RANGE),

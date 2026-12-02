@@ -15,12 +15,13 @@ from nicegui import run, ui
 from covering.lr_budget import (
     ANY_PRIZE, CERTIFIED_PORTFOLIO_MODE, DEFAULT_BUDGET_LEI, FOUR_PLUS, SINGLE_SCHEME_MODE, budget_in_bani,
     budget_in_lei, played_joker_slots, recommend_games, scheme_budget_bounds_bani, scoring_width,
-    selects_official_layout,
+    official_layout_options, selects_official_layout,
 )
 from covering.lr_pool_budget import positional_recipe
 from covering.lr_pool_ranking import LR_RESTRICTED_RANGE
 from covering.lr_refinement_status import merge_refinements, refinement_complete
 from loto_enterprise.core.lr_budget_forecast import playable_plan_order, recommend_playable_games
+from loto_enterprise.core.lr_played_portfolio import ticket_codes
 from loto_enterprise.core.lr_prospective import latest_validated_recommendations
 from loto_enterprise.core.lr_range_analysis import RANGES, compare_budget_ranges
 from loto_enterprise.core.lotteries import games_for_country
@@ -71,13 +72,14 @@ def _ticket_validation(plan, result, *, auto_job=None):
     if settings.get("budget_mode") != plan.get("budget_mode"):
         raise ValueError(f"Regula de alegere a codului pentru {game} diferă între validare și bilet.")
     if plan.get("budget_mode") == SINGLE_SCHEME_MODE:
-        codes = [[area["code"] for area in ticket] for ticket in plan["tickets"]]
+        codes = ticket_codes(plan["tickets"])
         if (codes != [[result.get("scheme_code")]] or result["scheme_code"] != settings.get("scheme")
                 or plan["budget_bani"] != budget_in_bani(settings["budget_lei"])
                 or plan["price_bani"] != result.get("price_bani") or plan["variants"] != result.get("variants")):
             raise ValueError(f"Codul, costul sau numărul de variante pentru {game} diferă între validare și bilet.")
     elif plan.get("budget_mode") == CERTIFIED_PORTFOLIO_MODE:
         if (result.get("scheme_code") != settings.get("scheme")
+                or result.get("ticket_codes") != ticket_codes(plan["tickets"])
                 or plan["budget_bani"] != budget_in_bani(settings["budget_lei"])
                 or plan["price_bani"] != result.get("price_bani") or plan["variants"] != result.get("variants")):
             raise ValueError(f"Portofoliul, costul sau numărul de variante pentru {game} diferă între validare și bilet.")
@@ -90,6 +92,8 @@ def _ticket_validation(plan, result, *, auto_job=None):
     evidence = {key: result[key] for key in ("game", "source", "settings", "scheme_code", "history_hash", "summary")}
     if selects_official_layout(plan.get("budget_mode")):
         evidence.update(price_bani=result["price_bani"], variants=result["variants"])
+    if plan.get("budget_mode") == CERTIFIED_PORTFOLIO_MODE:
+        evidence["ticket_codes"] = result["ticket_codes"]
     if auto_job is not None:
         compared = auto_job["auto_options_result"]
         matched = ("scheme", "budget_lei", "budget_mode", "objective", "lookback", "dynamic", "hit_target", "joker_size",
@@ -574,7 +578,8 @@ def _budget_input_snapshot(forecast_inputs, game, budget_settings=None):
     digest.update(json.dumps(settings, sort_keys=True, default=str).encode())
     if budget_settings is not None:
         recipes = {}
-        for plan in recommend_games(*budget_settings, single_scheme=True):
+        # Range comparison is shown only when the user chooses the options manually.
+        for plan in recommend_games(*budget_settings, single_scheme=True, allow_portfolio=False):
             gid = plan["game"]
             requested = inputs.get("joker_size", 5) if gid == "joker" else 0
             slots = played_joker_slots(plan, requested) if gid == "joker" else 0
@@ -588,13 +593,14 @@ def _budget_input_snapshot(forecast_inputs, game, budget_settings=None):
 
 
 def _generate_selection(amount, goal, selections, inputs, inverse, *, selection_policy=None, decisions=None,
-                        single_scheme=True):
+                        single_scheme=True, allow_portfolio=False):
     if decisions is None:
         decisions = lr_rebench_decisions()
     plans = []
     for game, limits in selections.items():
         plans.extend(recommend_playable_games(
-            amount, goal, game, inverse=inverse, number_range=limits, single_scheme=single_scheme,
+            amount, goal, game, inverse=inverse, number_range=limits,
+            single_scheme=single_scheme, allow_portfolio=allow_portfolio,
             lr_rebench_entries=decisions.get(game, ()), **inputs,
             **({"selection_policy": selection_policy} if selection_policy else {}),
         ))
@@ -612,7 +618,6 @@ def _generate_rebench_tickets(jobs, profiles):
     for game, source, config in jobs:
         profile, = profiles[game]
         if (source is None or any(config[key] != options[key] for key in shared)
-                or config.get("budget_mode") != options.get("budget_mode")
                 or (config.get("auto_options_result") is not None) != auto
                 or (not auto and (config["inverse"] != options["inverse"]
                                   or config.get("selection_policy") != options.get("selection_policy")))):
@@ -640,7 +645,7 @@ def _generate_rebench_tickets(jobs, profiles):
         policy = config.get("selection_policy")
         plan, = _generate_selection(config["budget_lei"], config["objective"], {game: limits}, inputs,
                                     config["inverse"], selection_policy=policy, decisions=profiles,
-                                    single_scheme=selects_official_layout(config.get("budget_mode")))
+                                    **official_layout_options(config.get("budget_mode")))
         if plan.get("tickets") and not plan.get("forecast_error"):
             forecast = plan["forecast"]
             urns = ("selection", "joker_selection") if game == "joker" else ("selection",)
@@ -857,20 +862,33 @@ def lr_budget_panel(
         pool_summary = ui.column().classes("w-full min-w-0 gap-2 empty:hidden").props(
             'id="lr-recommended-pools" role="region" aria-label="Pool recomandat" aria-live="polite"'
         )
-        ui.label("Pentru fiecare joc se alege un singur cod LR, cu prețul total cel mai apropiat de suma introdusă. "
-                 "Prețul poate depăși suma. La distanțe egale se alege codul mai ieftin.").classes("text-caption")
         with ui.row().classes("w-full items-end gap-x-6 gap-y-2"):
             game = ui.select(game_options, value=initial_game, label="Joc").props(
                 'outlined dense aria-label="Joc pentru bilete LR"'
             ).classes("w-full sm:w-64")
             ui.label("Obiectiv · cel puțin 4 numere pe aceeași variantă").classes("text-body2")
+        manual_hint = ui.label(
+            "În modul manual primești un singur cod LR, la prețul cu taxă cel mai apropiat de suma introdusă. "
+            "Prețul poate depăși suma. La distanțe egale se alege codul mai ieftin."
+        ).classes("text-caption")
         auto_options = None
+        layout_preview = None
         if on_auto_options_change is not None:
             auto_options = ui.switch("Auto · alege cele trei opțiuni", value=initial_auto_options is True).props(
                 'aria-label="Auto · alege cele trei opțiuni"'
             )
+            manual_hint.bind_visibility_from(auto_options, "value", backward=lambda enabled: not enabled)
+            ui.label(
+                "Cu Auto poți primi mai multe scheme LR pe același joc. Auto le combină când încap în suma "
+                "introdusă și cresc șansa de 4+ față de codul unic. În celelalte cazuri alege codul unic "
+                "cel mai apropiat ca preț, care poate depăși suma."
+            ).classes("text-body2")
             ui.label("La generare, Auto alege separat pentru fiecare joc dacă folosește metoda inversă, "
                      f"pool-ul {LR_RESTRICTED_BASE} și Fixed Share.").classes("text-caption")
+            if on_budget_plan is not None:
+                layout_preview = ui.label().classes("whitespace-pre-line text-subtitle2 text-weight-bold").props(
+                    'role="status" aria-live="polite" aria-label="Scheme LR propuse de Auto"'
+                ).bind_visibility_from(auto_options, "value")
         with ui.row().classes("w-full flex-wrap items-center gap-x-4 gap-y-1") as manual_controls:
             inverse = ui.switch("Metoda inversă", value=initial_inverse is True).props('aria-label="Metoda inversă"').tooltip(
                 "Reevaluează metodele pe numerele rămase după excluderea pool-ului normal."
@@ -930,6 +948,7 @@ def lr_budget_panel(
         preview_idle.set()
         automatic_scope = None
         applied_budget = None
+        preview_lock = asyncio.Lock()
         cached_analysis = None
         validated_settings = None
         history_check = asyncio.Lock()
@@ -941,6 +960,42 @@ def lr_budget_panel(
 
         def selected_budget():
             return slider.value, FOUR_PLUS, None if game.value == "all" else game.value
+
+        async def preview_layout():
+            nonlocal applied_budget
+            settings = selected_budget()
+            auto_enabled = auto_options.value
+            key = settings, auto_enabled
+            if key == applied_budget:
+                return
+            applied_budget = None
+            if auto_enabled and not layout_preview.is_deleted:
+                layout_preview.set_text("Se caută schemele LR pentru suma aleasă…")
+            async with preview_lock:
+                def current():
+                    return not layout_preview.is_deleted and key == (selected_budget(), auto_options.value)
+
+                if not current() or key == applied_budget:
+                    return
+                try:
+                    plans = await run.io_bound(recommend_games, *settings, single_scheme=True, allow_portfolio=auto_enabled)
+                except (ValueError, OSError) as exc:
+                    if current():
+                        layout_preview.set_text(f"Scheme indisponibile. {exc}")
+                    return
+                if not current():
+                    return
+                if plans is None:
+                    layout_preview.set_text("Calculul schemelor a fost întrerupt.")
+                    return
+                applied_budget = key
+                on_budget_plan(plans)
+                if auto_enabled:
+                    lines = [f"Scheme LR propuse pentru {lei_text(settings[0])}"]
+                    for plan in plans:
+                        lines.append(f"{plan['game_name']} · {_recommended_codes(plan['tickets'])} · "
+                                     f"{_price(plan['price_bani'])} cu taxă")
+                    layout_preview.set_text("\n".join(lines))
 
         def selected_method():
             return bool(inverse.value), bool(range_filter.value)
@@ -1075,6 +1130,8 @@ def lr_budget_panel(
             if automatic_scope is not None and automatic_scope():
                 return
             revision += 1
+            if layout_preview is not None:
+                await preview_layout()
             if validated_settings is not None:
                 receipt = validated_settings
                 last_selection, current, sources = receipt
@@ -1126,8 +1183,9 @@ def lr_budget_panel(
                                 or bool(auto_options and auto_options.value) != auto_enabled)
 
                     try:
-                        if on_budget_plan is not None and applied_budget != budget_settings:
-                            templates = await run.io_bound(recommend_games, *budget_settings, single_scheme=True)
+                        if on_budget_plan is not None and layout_preview is None and applied_budget != budget_settings:
+                            templates = await run.io_bound(recommend_games, *budget_settings,
+                                                           single_scheme=True, allow_portfolio=False)
                             if obsolete():
                                 continue
                             if templates is None:
@@ -1343,6 +1401,8 @@ def lr_budget_panel(
 
         if on_generation_ready is not None:
             on_generation_ready(generate_after_rebench)
+        if layout_preview is not None:
+            ui.timer(0.01, preview_layout, once=True)
         if recommendation_state is not None:
             ui.timer(0.5, refresh_saved_pools)
         panel.on_value_change(refresh)

@@ -17,6 +17,11 @@ LAYOUT_VERSION = 1
 CONTRACT_VERSION = 2
 
 
+def ticket_codes(tickets) -> list[list[int]]:
+    """Official zone codes per physical ticket, preserving repetitions and order."""
+    return [[zone["code"] for zone in ticket] for ticket in tickets]
+
+
 def layout_identity(plan):
     fields = {key: plan.get(key) for key in ("game", "objective", "budget_bani", "price_bani")}
     if mode := plan.get("budget_mode"):

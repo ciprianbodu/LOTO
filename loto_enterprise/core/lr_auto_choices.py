@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 
 from covering.lr_budget import (
-    CERTIFIED_PORTFOLIO_MODE, SINGLE_SCHEME_MODE, budget_in_bani, nearest_single_scheme, played_joker_slots,
+    CERTIFIED_PORTFOLIO_MODE, SINGLE_SCHEME_MODE, budget_in_bani, nearest_single_scheme, official_layout_options, played_joker_slots,
     recommend_games, scoring_width, selects_official_layout, single_scheme_mode,
 )
 from covering.lr_pool_budget import positional_recipe
@@ -105,7 +105,7 @@ def select_lr_auto_choices(game_id, history, options, *, depth, replay_policy="f
         expected = nearest_single_scheme(require_lottery(game_id, "RO"), amount_bani)
     elif mode == CERTIFIED_PORTFOLIO_MODE:
         lot = require_lottery(game_id, "RO")
-        plan, = recommend_games(shared["budget_lei"], shared["objective"], game_id, single_scheme=True)
+        plan, = recommend_games(shared["budget_lei"], shared["objective"], game_id, **official_layout_options(mode))
         width = scoring_width(plan)
         slots = played_joker_slots(plan, shared["joker_size"]) if lot.geo.second else 0
         placed = positional_recipe(plan, width, slots).place(

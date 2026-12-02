@@ -20,6 +20,17 @@ def _codes(codes):
                       for code, n in Counter(codes).items())
 
 
+def lr_layout_label(settings, result):
+    from covering.lr_budget import CERTIFIED_PORTFOLIO_MODE
+
+    if settings.get("budget_mode") == CERTIFIED_PORTFOLIO_MODE:
+        groups = result.get("ticket_codes")
+        if groups:
+            return _codes(code for ticket in groups for code in ticket)
+        return f"Portofoliu LR · cod de referință {settings['scheme']}"
+    return f"Cod LR {settings['scheme']}"
+
+
 def _render_portfolios(records):
     first = records[0]
     ui.label(f"{first['game']} · Cod {first['base']} · buget {_price(first['budget_bani'])}").classes("text-subtitle1")
