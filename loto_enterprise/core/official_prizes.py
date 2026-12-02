@@ -24,7 +24,7 @@ from typing import Callable, Iterable
 import unicodedata
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlencode, urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
 
 
@@ -54,6 +54,10 @@ class ArchiveError(ValueError):
     def __init__(self, message: str, *, retry_seconds: int | None = None):
         super().__init__(message)
         self.retry_seconds = retry_seconds
+
+
+class PreviousMonthResults(ArchiveError):
+    """The selected month contains only valid draws from earlier months."""
 
 
 @dataclass(frozen=True)
@@ -213,6 +217,119 @@ def _draw_attribute(block, heading, names):
     return next(iter(values), None)
 
 
+def archive_available_years(html: str) -> tuple[int, ...]:
+    """Years offered by the official month filter, excluding its placeholder."""
+    selects = [node for node in _Document(html).root.nodes("select")
+               if node.attrs.get("name") == "select-year"]
+    if len(selects) != 1:
+        raise ArchiveError("Official archive year selector is missing or ambiguous")
+    years = set()
+    for option in selects[0].nodes("option"):
+        value = option.attrs.get("value", "")
+        if value in ("", "0"):
+            continue
+        if not re.fullmatch(r"[0-9]{4}", value):
+            raise ArchiveError("Invalid official archive year option")
+        years.add(int(value))
+    if not years:
+        raise ArchiveError("Official archive offered no years")
+    return tuple(sorted(years))
+
+
+def _prize_categories(block, game):
+    tables = [n for n in block.nodes("table") if n.has_class("results-table")]
+    if len(tables) != 1:
+        raise ArchiveError("Official prize table is missing or ambiguous")
+    rows = list(tables[0].nodes("tr"))
+    notes = [" ".join(row.text().split()) for row in rows
+             if row.has_class("total") and re.match(r"note\s*:\s*\*", _plain(row.text()))]
+    starred = [row for row in rows if any(
+        re.sub(r"\s+", "", cell.text()).upper() == "REPORT*"
+        for cell in list(row.nodes("td"))[1:2]
+    )]
+    # Map a unique star to a unique official note only. Other table notes
+    # must never be attributed to an unrelated category.
+    report_note = notes[0] if len(notes) == len(starred) == 1 else None
+    categories = []
+    for row in rows:
+        cells = [n.text() for n in row.nodes("td")]
+        if not cells or row.has_class("total"):
+            continue
+        category = re.fullmatch(r"\s*([IVX]+)\s*\(([^)]+)\)\s*", cells[0])
+        if len(cells) != 4 or not category or category.group(1) not in _CATEGORY_ORDER:
+            raise ArchiveError("Unrecognized official prize category row")
+        winner_text = re.sub(r"\s+", "", cells[1]).upper()
+        if winner_text in {"REPORT", "REPORT*"}:
+            winners = 0
+        elif re.fullmatch(r"(?:\d{1,3}(?:\.\d{3})+|\d+)", winner_text):
+            winners = int(winner_text.replace(".", ""))
+        else:
+            raise ArchiveError("Unrecognized official winner count")
+        raw = _money(cells[2])
+        if winners > 0 and raw is None:
+            raise ArchiveError("Paid category has no published prize value")
+        categories.append(PrizeCategory(
+            category.group(1), category.group(2), winners,
+            raw if winners > 0 else None, _money(cells[3]), raw,
+            report_note if winner_text == "REPORT*" else None,
+        ))
+    names = [c.category for c in categories]
+    expected_names = list(_CATEGORY_ORDER[:8 if game == "joker" else 3])
+    if game == "loto_6_49" and names == ["I", "II", "III", "IV"]:
+        expected_names.append("IV")
+    if names != expected_names:
+        raise ArchiveError("Official prize categories are incomplete or duplicated")
+    return tuple(categories)
+
+
+def _drawn_balls(game, node):
+    numbers = []
+    joker = None
+    for image in node.nodes("img"):
+        path = unquote(urlparse(image.attrs.get("src", "")).path)
+        ball = re.search(r"/images/bile/(?:(joker)/)?(\d+) *\.png$", path)
+        if not ball:
+            raise ArchiveError("Unrecognized official draw ball image")
+        if ball.group(1):
+            if joker is not None:
+                raise ArchiveError("More than one Joker ball")
+            joker = int(ball.group(2))
+        else:
+            numbers.append(int(ball.group(2)))
+    expected_n, maximum = (5, 45) if game == "joker" else (6, 40 if game == "loto_5_40" else 49)
+    if len(numbers) != expected_n or len(set(numbers)) != expected_n:
+        raise ArchiveError("Invalid official drawn number count")
+    if any(not 1 <= n <= maximum for n in numbers):
+        raise ArchiveError("Official drawn number outside the game universe")
+    if (game == "joker" and (joker is None or not 1 <= joker <= 20)) or (game != "joker" and joker is not None):
+        raise ArchiveError("Invalid official Joker ball")
+    return tuple(numbers), joker
+
+
+def latest_published_numbers(game: str, html: str) -> PrizeDraw:
+    """Read the dated header for this game, separately from the monthly filter."""
+    game = normalize_game(game)
+    doc = _Document(html).root
+    path = urlparse(ARCHIVE_URLS[game]).path
+    panels = [n for n in doc.nodes("div") if n.has_class("col-rezultate")
+              and f"'{path}'" in n.attrs.get("onclick", "")]
+    if len(panels) != 1:
+        raise ArchiveError("Official latest-result game panel is missing or ambiguous")
+    dates = [n.text() for n in panels[0].nodes("p") if n.has_class("info-data")]
+    rows = [n for n in panels[0].nodes("div") if n.has_class("first-row")]
+    match = re.fullmatch(r"Extrageri\s+(\d{2}-\d{2}-\d{4})", dates[0]) if len(dates) == 1 else None
+    if not match or len(rows) != 1:
+        raise ArchiveError("Official latest-result date or ball row is missing or ambiguous")
+    numbers, joker = _drawn_balls(game, rows[0])
+    return PrizeDraw(game, _date(match[1]).isoformat(), numbers, joker, (), ARCHIVE_URLS[game])
+
+
+def parse_month_numbers_html(game: str, html: str, year: int, month: int) -> list[PrizeDraw]:
+    """Read the published balls, in order, independently of the payout tables."""
+    return _parse_month(game, html, year, month, draw_dates=None,
+                        preserve_event_identity=True, numbers_only=True)
+
+
 def parse_month_html(
     game: str, html: str, year: int, month: int, *, draw_dates: set[str] | None = None,
     preserve_event_identity: bool = False,
@@ -223,16 +340,25 @@ def parse_month_html(
     identical results. Content-keyed historical and payout consumers use the
     existing projection by drawn numbers.
     """
+    return _parse_month(game, html, year, month, draw_dates=draw_dates,
+                        preserve_event_identity=preserve_event_identity, numbers_only=False)
+
+
+def _parse_month(game, html, year, month, *, draw_dates, preserve_event_identity, numbers_only):
     game = normalize_game(game)
     document = _Document(html).root
     if _selected_month(document) != (year, month):
         raise ArchiveError("Official archive did not confirm the requested month")
     by_date: dict[str, dict[tuple[tuple[int, ...], int | None], tuple[PrizeDraw, bool]]] = {}
     observed: dict[str, list[PrizeDraw]] = {}
-    for block in document.nodes("div"):
-        if not block.has_class("rezultate-extrageri-content"):
-            continue
+    earlier_main_draw = False
+    blocks = [node for node in document.nodes("div") if node.has_class("rezultate-extrageri-content")]
+    if numbers_only and re.search(r"<html\b", html, re.I) and not re.search(r"</html\s*>", html, re.I):
+        raise ArchiveError("Incomplete official archive page")
+    for block in blocks:
         headings = [n for n in block.nodes("div") if n.has_class("button-open-details")]
+        if numbers_only and len(headings) != 1:
+            raise ArchiveError("Missing or ambiguous official draw heading")
         if not headings:
             continue
         heading = " ".join(headings[0].text().split())
@@ -243,78 +369,25 @@ def parse_month_html(
         )
         match = re.search(pattern, _plain(heading))
         if not match:
-            continue  # The companion Noroc game has a separate prize table.
+            # Only a recognisable companion table may be skipped in a history import.
+            if numbers_only and not re.fullmatch(
+                r"detalii castiguri (?:extrageri speciale )?la (?:noroc|super noroc|plus noroc|noroc plus)"
+                r" din \d{2}[.\-/]\d{2}[.\-/]\d{4}", _plain(heading),
+            ):
+                raise ArchiveError(f"Unrecognized official draw heading: {heading}")
+            continue
         draw_date = _date(match["date"])
         supplementary = match["supplementary"] is not None
-        if (draw_date.year, draw_date.month) != (year, month):
+        earlier = (draw_date.year, draw_date.month) < (year, month)
+        if (draw_date.year, draw_date.month) != (year, month) and not (numbers_only and earlier):
             raise ArchiveError("Official archive returned a draw from another month")
         if draw_dates is not None and draw_date.isoformat() not in draw_dates:
             continue
         number_blocks = [n for n in block.nodes("div") if n.has_class("numere-extrase")]
         if len(number_blocks) != 1:
             raise ArchiveError("Official drawn numbers are missing or ambiguous")
-        numbers = []
-        joker = None
-        for image in number_blocks[0].nodes("img"):
-            path = unquote(urlparse(image.attrs.get("src", "")).path)
-            ball = re.search(r"/images/bile/(?:(joker)/)?(\d+) *\.png$", path)
-            if not ball:
-                raise ArchiveError("Unrecognized official draw ball image")
-            if ball.group(1):
-                if joker is not None:
-                    raise ArchiveError("More than one Joker ball")
-                joker = int(ball.group(2))
-            else:
-                numbers.append(int(ball.group(2)))
-        expected_n, maximum = (5, 45) if game == "joker" else (6, 40 if game == "loto_5_40" else 49)
-        if len(numbers) != expected_n or len(set(numbers)) != expected_n:
-            raise ArchiveError("Invalid official drawn number count")
-        if any(not 1 <= n <= maximum for n in numbers):
-            raise ArchiveError("Official drawn number outside the game universe")
-        if (game == "joker" and (joker is None or not 1 <= joker <= 20)) or (game != "joker" and joker is not None):
-            raise ArchiveError("Invalid official Joker ball")
-        tables = [n for n in block.nodes("table") if n.has_class("results-table")]
-        if len(tables) != 1:
-            raise ArchiveError("Official prize table is missing or ambiguous")
-        rows = list(tables[0].nodes("tr"))
-        notes = [" ".join(row.text().split()) for row in rows
-                 if row.has_class("total") and re.match(r"note\s*:\s*\*", _plain(row.text()))]
-        starred = [row for row in rows if any(
-            re.sub(r"\s+", "", cell.text()).upper() == "REPORT*"
-            for cell in list(row.nodes("td"))[1:2]
-        )]
-        # Map a unique star to a unique official note only. Other table notes
-        # must never be attributed to an unrelated category.
-        report_note = notes[0] if len(notes) == len(starred) == 1 else None
-        categories = []
-        for row in rows:
-            cells = [n.text() for n in row.nodes("td")]
-            if not cells or row.has_class("total"):
-                continue
-            category = re.fullmatch(r"\s*([IVX]+)\s*\(([^)]+)\)\s*", cells[0])
-            if len(cells) != 4 or not category or category.group(1) not in _CATEGORY_ORDER:
-                raise ArchiveError("Unrecognized official prize category row")
-            winner_text = re.sub(r"\s+", "", cells[1]).upper()
-            if winner_text in {"REPORT", "REPORT*"}:
-                winners = 0
-            elif re.fullmatch(r"(?:\d{1,3}(?:\.\d{3})+|\d+)", winner_text):
-                winners = int(winner_text.replace(".", ""))
-            else:
-                raise ArchiveError("Unrecognized official winner count")
-            raw = _money(cells[2])
-            if winners > 0 and raw is None:
-                raise ArchiveError("Paid category has no published prize value")
-            categories.append(PrizeCategory(
-                category.group(1), category.group(2), winners,
-                raw if winners > 0 else None, _money(cells[3]), raw,
-                report_note if winner_text == "REPORT*" else None,
-            ))
-        names = [c.category for c in categories]
-        expected_names = list(_CATEGORY_ORDER[:8 if game == "joker" else 3])
-        if game == "loto_6_49" and names == ["I", "II", "III", "IV"]:
-            expected_names.append("IV")
-        if names != expected_names:
-            raise ArchiveError("Official prize categories are incomplete or duplicated")
+        numbers, joker = _drawn_balls(game, number_blocks[0])
+        categories = () if numbers_only else _prize_categories(block, game)
         # Presentation IDs, element order and URL fragments do not identify an
         # event. Only explicitly named draw attributes carry this meaning.
         official_id = _draw_attribute(block, headings[0], ("data-draw-id", "data-extragere-id"))
@@ -330,6 +403,9 @@ def parse_month_html(
             official_id=official_id, draw_order=int(ordinal) if ordinal is not None else None,
             result_version=int(version) if version is not None else None,
         )
+        if numbers_only and earlier:
+            earlier_main_draw = True
+            continue
         if preserve_event_identity:
             observed.setdefault(draw.draw_date, []).append(draw)
             continue
@@ -343,6 +419,19 @@ def parse_month_html(
 
     # The archive can display the supplementary table first. Keep date and
     # same-kind table order, but emit the main draw before its supplements.
+    if earlier_main_draw:
+        if observed:
+            raise ArchiveError("Official archive mixed draws from different months")
+        raise PreviousMonthResults("Official archive returned only draws from an earlier month")
+    if numbers_only and not observed:
+        # The site has no "zero draws" message. Its month form, game title and
+        # two result-column logos are still present before the first draw.
+        title = " ".join(n.text() for n in document.nodes("title"))
+        if (blocks or _HEADINGS[game] not in _plain(title)
+                or not any(n.has_class("cautare-rezultate") for n in document.nodes("form"))
+                or not any(n.has_class("img-joc") for n in document.nodes("img"))
+                or not re.search(r"</html\s*>", html, re.I)):
+            raise ArchiveError("Official archive did not supply a complete result page for the game")
     if preserve_event_identity:
         return [draw for same_day in observed.values() for draw in sorted(
             same_day, key=lambda item: (item.supplementary, item.draw_order or 0),
@@ -354,19 +443,35 @@ def parse_month_html(
     ]
 
 
+def _official_archive_url(url: str) -> bool:
+    target = urlparse(url)
+    return (target.scheme == "https" and target.hostname in {"www.loto.ro", "loto.ro"}
+            and target.port in (None, 443) and target.username is None and target.password is None)
+
+
+class _OfficialRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _official_archive_url(newurl):
+            raise ArchiveError("Official archive redirected outside HTTPS loto.ro")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _fetch_month_html(game: str, year: int, month: int, timeout: float = 10) -> str:
     # This POST only submits the archive's read-only year/month filter. GET
     # parameters are ignored by the official server and return the current month.
+    url = ARCHIVE_URLS[normalize_game(game)]
+    if not _official_archive_url(url):
+        raise ArchiveError("Expected an HTTPS loto.ro archive")
     request = Request(
-        ARCHIVE_URLS[game],
+        url,
         data=urlencode({"select-year": year, "select-month": month}).encode("ascii"),
         headers={"User-Agent": "LOTO official-prize-cache/1.0", "Accept": "text/html"},
     )
     with _HTTP_SLOTS:
         for attempt in range(2):
             try:
-                with urlopen(request, timeout=timeout) as response:
-                    if urlparse(response.url).hostname not in {"www.loto.ro", "loto.ro"}:
+                with build_opener(_OfficialRedirect()).open(request, timeout=timeout) as response:
+                    if not _official_archive_url(response.url):
                         raise ArchiveError("Official archive redirected outside loto.ro")
                     data = response.read(_MAX_RESPONSE_BYTES + 1)
                     if len(data) > _MAX_RESPONSE_BYTES:

@@ -230,6 +230,7 @@ $script:GitTimeoutSeconds = if ($cloudFolder) { 180 } else { 45 }
 # Numai pentru teste: o limita mica face reproductibila oprirea la timeout.
 if ($env:LOTO_GIT_TIMEOUT_SECONDS) { $script:GitTimeoutSeconds = [int]$env:LOTO_GIT_TIMEOUT_SECONDS }
 $script:HistoryRefused = $false
+$historySnapshot = $null
 
 function Request-OfflinePin {
     # attrib +P cere furnizorului cloud sa pastreze fisierele pe disc
@@ -387,18 +388,23 @@ function Invoke-LotoGitRetry {
 function Test-HistoryRows {
     # Validarea proiectului (verifica_istoric.py: registrul loteriilor, antet,
     # date, valid_draw_matrix) pe CSV-urile trecute de git. Intoarce motivul pe
-    # cale, 'ok' = valid; $null fara Python, iar atunci raman verificarile git.
-    param([string[]]$Paths)
+    # cale; 'ok' confirma si numerele de pe loto.ro pentru zilele LR modificate.
+    param([string[]]$Paths, [string]$Snapshot)
     $checker = Join-Path (Split-Path -Parent $PSScriptRoot) 'verifica_istoric.py'
     if (-not $PythonExe -or -not (Test-Path -LiteralPath $PythonExe -PathType Leaf) -or
         -not (Test-Path -LiteralPath $checker -PathType Leaf)) {
-        Write-Host '[GIT] Validarea istoricului cu Python nu e disponibila (lipseste Python-ul venv-ului sau verifica_istoric.py); raman verificarile git.'
-        return $null
+        Write-Host '[GIT] Validarea istoricului cu Python nu e disponibila; extragerile romanesti necesita confirmare pe loto.ro.'
+        $verdicts = @{}
+        foreach ($path in $Paths) {
+            if ($path -like '_ISTORIC/externe/*') { $verdicts[$path] = 'ok' }
+            else { $verdicts[$path] = 'lipseste verificarea oficiala pe loto.ro' }
+        }
+        return $verdicts
     }
     $verdicts = @{}
     $failure = $null
     try {
-        $check = Invoke-LotoProcess -Exe $PythonExe -ArgList (@($checker) + $Paths) -TimeoutSeconds $script:GitTimeoutSeconds
+        $check = Invoke-LotoProcess -Exe $PythonExe -ArgList (@($checker, '--official-appends', $gitExe, $Snapshot) + $Paths) -TimeoutSeconds $script:GitTimeoutSeconds
         if ($null -eq $check) {
             $failure = 'a depasit ' + $script:GitTimeoutSeconds + ' s'
         } else {
@@ -423,6 +429,7 @@ function Test-HistoryRows {
 }
 
 function Select-HistoryAppends {
+    param([string]$Snapshot)
     # Actualizatoarele (update_csv.py, update_externe.py) numai adauga randuri
     # la CSV-urile urmarite. Orice alta schimbare pregatita de add -u e refuzata
     # cu fisierul si motivul: rand sters sau trunchiat, CSV rescris de Excel,
@@ -450,9 +457,14 @@ function Select-HistoryAppends {
     }
     $accepted = @()
     if ($appends.Count -gt 0) {
-        $verdicts = Test-HistoryRows -Paths $appends
+        # Validate the index snapshot. The final path-limited commit reads this
+        # same directory, even if an updater changes the live CSV meanwhile.
+        $prefix = $Snapshot.Replace('\', '/').TrimEnd('/') + '/'
+        $copy = Invoke-LotoGit -GitArgs (@('checkout-index', ('--prefix=' + $prefix), '--') + $appends)
+        if ($copy.Code -ne 0) { throw $copy.Text }
+        $verdicts = Test-HistoryRows -Paths $appends -Snapshot $Snapshot
         foreach ($path in $appends) {
-            if ($null -eq $verdicts -or $verdicts[$path] -eq 'ok') { $accepted += $path }
+            if ($verdicts[$path] -eq 'ok') { $accepted += $path }
             else { $refused[$path] = $verdicts[$path] }
         }
     }
@@ -1429,14 +1441,16 @@ try {
             # -u, nu -A: o copie de conflict din cloud sau un fisier nou nu ajung pe main.
             $add = Invoke-LotoGit -GitArgs @('add', '-u', '--', '_ISTORIC')
             if ($add.Code -ne 0) { throw $add.Text }
-            $accepted = @(Select-HistoryAppends)
+            $historySnapshot = Join-Path ([IO.Path]::GetTempPath()) ('loto-history-' + [Guid]::NewGuid().ToString('N'))
+            [void][IO.Directory]::CreateDirectory($historySnapshot)
+            $accepted = @(Select-HistoryAppends -Snapshot $historySnapshot)
             if ($script:HistoryRefused) {
                 Write-Host '[GIT] Ce e refuzat ramane local, necomis, iar pornirea continua. O schimbare voita se verifica (git status / git diff -- _ISTORIC) si se comite manual.'
             }
             if ($accepted.Count -gt 0) {
                 # --only protects code already staged by the user from the auto-commit;
-                # explicit paths keep refused files out (it reads the working tree).
-                $commit = Invoke-LotoGit -GitArgs (@('commit', '--only', '-m', 'auto: update istoric extrageri', '--') + $accepted)
+                # explicit paths read only the validated work tree.
+                $commit = Invoke-LotoGit -GitArgs (@(('--work-tree=' + $historySnapshot), 'commit', '--only', '-m', 'auto: update istoric extrageri', '--') + $accepted)
                 if ($commit.Text) { Write-Host $commit.Text }
                 if ($commit.Code -ne 0) {
                     # Extragerile acceptate ies din index (raman pe disc si se reiau la
@@ -1511,4 +1525,13 @@ try {
 } catch {
     Write-Host ('[GIT] ' + $_.Exception.Message)
     exit 1
+} finally {
+    if ($historySnapshot -and (Test-Path -LiteralPath $historySnapshot -PathType Container)) {
+        $full = (Get-Item -LiteralPath $historySnapshot -Force).FullName
+        $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([char[]]@('\', '/'))
+        if ((Split-Path -Parent $full) -eq $tempRoot -and
+            (Split-Path -Leaf $full) -match '^loto-history-[0-9a-f]{32}$') {
+            Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
 }

@@ -237,7 +237,7 @@ if errorlevel 1 (
 )
 echo/
 
-echo [2b/4] Descarcare extrageri noi din loto49.ro si istoricele externe UE...
+echo [2b/4] Descarcare extrageri romanesti exclusiv de pe loto.ro si actualizare istorice externe UE...
 set "UPDATE_LOG=%TEMP%\loto_update_%RANDOM%.log"
 "%VENV_PY%" "%PROJECT_DIR%update_csv.py" > "%UPDATE_LOG%" 2>&1
 REM Istoricele externe din _ISTORIC\externe, inainte de push_istoric. Mereu exit 0.

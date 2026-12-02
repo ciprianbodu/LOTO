@@ -117,9 +117,9 @@ def test_domestic_update_rechecks_history_after_download(tmp_path, monkeypatch):
     monkeypatch.setattr(domestic, "GAME_CONFIGS", {"loto_6_49": game})
     monkeypatch.setattr(domestic, "date", AuditDate)
     monkeypatch.setattr(domestic, "_find_istoric_dir", lambda: tmp_path)
-    monkeypatch.setattr(domestic, "_get_page_text", lambda _: (
-        "2026-11-15 1 2 3 4 5 6 2026-11-22 40 39 38 37 36 35"
-    ))
+    from testdata.official_draw_pages import use_archive
+    use_archive(monkeypatch, {"loto_6_49": "2026-11-15 1 2 3 4 5 6 2026-11-22 40 39 38 37 36 35"},
+                today=AuditDate.today())
     monkeypatch.setattr(domestic, "history_write_lock", another_writer_finished)
     assert domestic.update_all() == 0
     assert path.read_bytes() == changed

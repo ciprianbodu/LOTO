@@ -63,7 +63,9 @@ def installed_git():
     return found
 
 # Istoric real din registru: verifica_istoric.py il valideaza ca pe cel versionat.
-DRAWS = '_ISTORIC/loto_6_49.csv'
+# Keep Git integration fixtures offline; the Romanian publication tests use
+# official-page fixtures in _TESTE/test_loto_ro_publication.py.
+DRAWS = '_ISTORIC/externe/polonia_lotto_6din49.csv'
 README = '_ISTORIC/externe/README.md'
 HEADER = 'date,n1,n2,n3,n4,n5,n6\n'
 ROWS = '01-10-2026,1,2,3,4,5,6\n04-10-2026,7,8,9,10,11,12\n'
@@ -101,7 +103,7 @@ def repos(tmp_path):
         git(seed, 'config', key, value)
     (seed / '_ISTORIC' / 'externe').mkdir(parents=True)
     # Ca in repo: LF pe CSV-uri, indiferent de core.autocrlf al statiei.
-    (seed / '.gitattributes').write_text('_ISTORIC/*.csv text eol=lf\n')
+    (seed / '.gitattributes').write_text('*.csv text eol=lf\n')
     (seed / DRAWS).write_bytes((HEADER + ROWS).encode())
     (seed / README).write_bytes(b'Sursele istoricelor externe.\n')
     (seed / 'code.txt').write_text('old\n')
@@ -518,7 +520,7 @@ def test_a_staged_version_that_differs_from_the_disk_is_not_put_aside(repos):
 def test_line_endings_alone_are_not_a_conflict(repos):
     """Checkout CRLF (ca autocrlf pe Windows) si o editare salvata cu LF."""
     local, seed, _ = repos
-    (seed / '.gitattributes').write_text('_ISTORIC/*.csv text eol=lf\ncrlf.txt text eol=crlf\n')
+    (seed / '.gitattributes').write_text('*.csv text eol=lf\ncrlf.txt text eol=crlf\n')
     commit(seed, 'crlf attribute')
     git(seed, 'push', 'origin', 'main')
     git(local, 'pull', '-q', '--ff-only')

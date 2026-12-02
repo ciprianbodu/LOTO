@@ -98,41 +98,27 @@ def test_append_nothing_to_add_does_not_touch_file(tmp_path):
 # --------------------------------------------------------------------------- #
 # _extract_draws — respinge extrageri cu numere duplicate INTR-O SINGURA extragere
 # --------------------------------------------------------------------------- #
-def test_extract_draws_rejects_duplicate_numbers_within_one_draw():
-    # a doua extragere are 7 aparand de doua ori (fragment HTML deformat)
-    text = "2026-06-10 1 2 3 4 5 6\n2026-06-17 7 7 9 10 11 12"
-    draws = uc._extract_draws(text, num_main=6, has_joker=False, after=None, max_num=49)
-    assert len(draws) == 1
-    assert draws[0]["date"] == date(2026, 6, 10)
+@pytest.mark.parametrize(("game", "values", "reason"), [
+    ("loto_6_49", "7 7 9 10 11 12", "drawn number count"),
+    ("loto_6_49", "1 2 3 4 5 62", "outside the game"),
+    ("joker", "1 2 3 4 5 + 25", "Joker ball"),
+])
+def test_official_archive_rejects_invalid_draws(game, values, reason):
+    from loto_enterprise.core import official_prizes
+    from testdata.official_draw_pages import archived_numbers
+
+    html = archived_numbers(game, 2026, 6, "2026-06-10 " + values)
+    with pytest.raises(official_prizes.ArchiveError, match=reason):
+        official_prizes.parse_month_numbers_html(game, html, 2026, 6)
 
 
-def test_extract_draws_accepts_valid_distinct_draws():
-    text = "2026-06-10 1 2 3 4 5 6\n2026-06-17 7 8 9 10 11 12"
-    draws = uc._extract_draws(text, num_main=6, has_joker=False, after=None, max_num=49)
-    assert len(draws) == 2
-    assert {d["date"] for d in draws} == {date(2026, 6, 10), date(2026, 6, 17)}
+def test_official_archive_reads_distinct_draws():
+    from loto_enterprise.core import official_prizes
+    from testdata.official_draw_pages import archived_numbers
 
-
-def test_extract_draws_rejects_number_out_of_range(monkeypatch):
-    """Fragment HTML deformat (rand vecin, separator lipsa) poate produce un
-    numar valid ca sir de cifre dar imposibil pentru geometria jocului (ex.
-    62 pe 6/49, max_num=49) — inainte doar duplicatele erau respinse, nu si
-    intervalul, iar randul ajungea in _ISTORIC/ ca sa fie respins tacut mai
-    tarziu, la citire prin draw_validation.py."""
-    text = "2026-06-10 1 2 3 4 5 62\n2026-06-17 7 8 9 10 11 12"
-    draws = uc._extract_draws(text, num_main=6, has_joker=False, after=None, max_num=49)
-    assert len(draws) == 1
-    assert draws[0]["date"] == date(2026, 6, 17)
-
-
-def test_extract_draws_rejects_joker_number_out_of_range():
-    text = "2026-06-10 1 2 3 4 5 + 25\n2026-06-17 6 7 8 9 10 + 15"
-    draws = uc._extract_draws(
-        text, num_main=5, has_joker=True, after=None, max_num=45, joker_max=20
-    )
-    assert len(draws) == 1
-    assert draws[0]["date"] == date(2026, 6, 17)
-    assert draws[0]["joker"] == 15
+    html = archived_numbers("loto_6_49", 2026, 6, "2026-06-10 1 2 3 4 5 6 2026-06-17 7 8 9 10 11 12")
+    draws = official_prizes.parse_month_numbers_html("loto_6_49", html, 2026, 6)
+    assert {d.draw_date for d in draws} == {"2026-06-10", "2026-06-17"}
 
 
 # --------------------------------------------------------------------------- #
@@ -150,13 +136,8 @@ def test_update_all_skips_truncated_csv_instead_of_treating_as_fresh_start(
     (istoric / "loto_5_40.csv").write_text("date,n1,n2,n3,n4,n5,n6\n", encoding="utf-8")
 
     monkeypatch.setattr(uc, "_find_istoric_dir", lambda: istoric)
-    calls = []
-
-    def _fake_get_page_text(url):
-        calls.append(url)
-        return "2026-01-01 1 2 3 4 5 6"
-
-    monkeypatch.setattr(uc, "_get_page_text", _fake_get_page_text)
+    from testdata.official_draw_pages import use_archive
+    calls = use_archive(monkeypatch, {})
     total = uc.update_all()
 
     assert total == 0
@@ -171,18 +152,13 @@ def test_update_all_skips_truncated_csv_instead_of_treating_as_fresh_start(
     ) == "date,n1,n2,n3,n4,n5,n6\n"
 
 
-def test_update_all_bootstraps_normally_when_file_genuinely_missing(
-    tmp_path, monkeypatch
-):
-    """Fisierul LIPSA (nu doar gol) e in continuare tratat ca prima rulare —
-    garda vizeaza doar cazul EXISTENT-dar-corupt, nu bootstrap-ul legitim."""
+def test_missing_histories_require_full_rearchive(tmp_path, monkeypatch, capsys):
     istoric = tmp_path / "_ISTORIC"
     istoric.mkdir()
     monkeypatch.setattr(uc, "_find_istoric_dir", lambda: istoric)
-    monkeypatch.setattr(uc, "_get_page_text", lambda url: "2026-01-01 1 2 3 4 5 6")
-    total = uc.update_all()
-    assert total == 3  # cate un rand nou pentru fiecare din cele 3 jocuri
-    assert (istoric / "loto_6_49.csv").exists()
+    assert uc.update_all() == 0
+    assert "rearhivarea completă" in capsys.readouterr().out
+    assert list(istoric.iterdir()) == []
 
 
 # --------------------------------------------------------------------------- #
@@ -205,11 +181,9 @@ def _run(tmp_path, monkeypatch, rows: dict, pages: dict):
         text = HEADERS[key] + "".join(r + "\n" for r in rows.get(key, ()))
         (istoric / cfg["csv_name"]).write_text(text, encoding="utf-8")
     before = {p.name: p.read_bytes() for p in istoric.iterdir()}
-    url_to_game = {cfg["recent_url"]: key for key, cfg in uc.GAME_CONFIGS.items()}
+    from testdata.official_draw_pages import use_archive
+    use_archive(monkeypatch, pages)
     monkeypatch.setattr(uc, "_find_istoric_dir", lambda: istoric)
-    monkeypatch.setattr(
-        uc, "_get_page_text", lambda url: pages.get(url_to_game[url], "")
-    )
     added = uc.update_all()
     return added, before, istoric
 
@@ -283,13 +257,13 @@ def test_update_all_ignores_site_differences_older_than_the_window(
 @pytest.mark.parametrize(
     "bad, reason",
     [
-        ("2026-10-01 3 19 49 49 2 8", "numere repetate"),  # 48 scris 49
-        ("2026-10-01 3 19 49 48 2 50", "număr în afara 1..49"),
-        ("2062-10-01 3 19 49 48 2 8", "dată în viitor"),  # anul greșit pe site
+        ("2026-10-01 3 19 49 49 2 8", "drawn number count"),  # 48 scris 49
+        ("2026-10-01 3 19 49 48 2 50", "outside the game"),
+        ("2026-10-30 3 19 49 48 2 8", "extragere oficială în viitor"),  # anul greșit pe site
         # Rânduri pe care modelul nu le mai potrivea deloc: o cifră în plus și o
         # celulă lipsă (care împrumuta „20” din anul datei următoare).
-        ("2026-10-01 3 19 490 48 2 8", "rând necitibil"),
-        ("2026-10-01 3 19 48 2 8", "rând necitibil"),
+        ("2026-10-01 3 19 490 48 2 8", "outside the game"),
+        ("2026-10-01 3 19 48 2 8", "drawn number count"),
     ],
 )
 def test_update_all_refuses_an_invalid_site_row_after_the_last_stored_draw(
@@ -306,7 +280,7 @@ def test_update_all_refuses_an_invalid_site_row_after_the_last_stored_draw(
     assert added == 0, out
     assert _unchanged(istoric, before)
     assert (
-        "EROARE verificare: rândul de pe site" in out and f"e invalid ({reason})" in out
+        "EROARE verificare:" in out and reason in out
     )
 
 
@@ -345,7 +319,7 @@ def test_update_all_reports_an_error_when_the_page_has_no_draws(
     """Pagina de protecție servită cu 200 sau altă structură a tabelului:
     înainte „la zi”, iar ACTUALIZARI.bat nu avertiza (caută „EROARE”)."""
     rows = {key: ["01-10-2026,1,2,3,4,5,6"] for key in uc.GAME_CONFIGS}
-    page = "Checking your browser before accessing loto49.ro ... Please wait"
+    page = ""
     pages = {key: page for key in uc.GAME_CONFIGS}
     added, before, istoric = _run(tmp_path, monkeypatch, rows, pages)
     out = capsys.readouterr().out

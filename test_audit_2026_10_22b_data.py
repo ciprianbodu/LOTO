@@ -75,18 +75,12 @@ def test_update_all_reports_an_unreadable_csv_as_not_updated(
     (istoric / uc.GAME_CONFIGS["loto_6_49"]["csv_name"]).write_bytes(damaged)
     for key, (text, _page) in _CURRENT.items():
         (istoric / uc.GAME_CONFIGS[key]["csv_name"]).write_text(text, encoding="utf-8")
-    url_to_game = {cfg["recent_url"]: key for key, cfg in uc.GAME_CONFIGS.items()}
-    fetched = []
-
-    def _page(url):
-        fetched.append(url_to_game[url])
-        return _CURRENT[url_to_game[url]][1]
-
+    from testdata.official_draw_pages import use_archive
+    fetched = use_archive(monkeypatch, {key: page for key, (_text, page) in _CURRENT.items()})
     monkeypatch.setattr(uc, "_find_istoric_dir", lambda: istoric)
-    monkeypatch.setattr(uc, "_get_page_text", _page)
     assert uc.update_all() == 0
     out = capsys.readouterr().out
-    assert fetched == ["joker", "loto_5_40"]  # 6/49 sărit înainte de fetch, ca înainte
+    assert list(dict.fromkeys(key for key, _year, _month in fetched)) == ["joker", "loto_5_40"]  # 6/49 sărit înainte de fetch, ca înainte
     assert (istoric / "loto_6_49.csv").read_bytes() == damaged
     assert "SAR peste" in out
     assert "NEACTUALIZATE: Loto 6/49 (vezi motivul de mai sus)." in out

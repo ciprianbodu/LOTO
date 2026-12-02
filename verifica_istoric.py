@@ -4,8 +4,9 @@
 trecut de verificarea git (numai randuri adaugate). Fiecare trebuie sa fie
 istoricul unui joc din registrul loteriilor, cu antetul geometriei lui, date
 ZZ-LL-AAAA in ordine nedescrescatoare si cel mult cu o zi dupa azi, extrageri
-valide dupa `valid_draw_matrix`, inclusiv a doua urna, pe tot fisierul, fara
-doua randuri consecutive cu aceleasi numere principale (AGENTS.md §4.1).
+valide dupa `valid_draw_matrix`, inclusiv a doua urna si bila a sasea la 5/40.
+Modul --official-appends verifica zilele modificate in copia care va fi comisa
+fata de rezultatele lunare loto.ro. Verificarea structurala simpla ramane offline.
 Istoricele versionate trec toate; un fisier respins ramane local, necomis.
 
 Iesire: cate o linie pe stdout pentru fiecare argument, in aceeasi ordine,
@@ -15,9 +16,11 @@ alt cod inseamna ca nu a rulat, iar lansatorul nu comite nimic.
 
 from __future__ import annotations
 
+from collections import defaultdict
 import csv
 import datetime as dt
 import io
+import subprocess
 import sys
 from pathlib import Path
 
@@ -120,9 +123,63 @@ def check_history(
     return None
 
 
+def _draw_days(text: str) -> dict[str, list[tuple[int, ...]]]:
+    days = defaultdict(list)
+    rows = csv.reader(io.StringIO(text))
+    next(rows, None)  # structural validation already checked the candidate header
+    for row in rows:
+        if row:
+            days[row[0]].append(tuple(map(int, row[1:])))
+    return days
+
+
+def _check_official_appends(path: str, root: Path, git: str) -> str | None:
+    game = next(lot for lot in GAMES if lot.csv == path)
+    if not game.is_romanian:
+        return None
+    from loto_enterprise.core import official_prizes as official
+
+    try:
+        baseline = subprocess.run(
+            [git, "show", f"HEAD:{path}"], capture_output=True, check=True, timeout=15,
+        ).stdout.decode("utf-8")
+        previous = _draw_days(baseline)
+        proposed = _draw_days((root / path).read_text(encoding="utf-8"))
+        changed = sorted(day for day in proposed if previous.get(day) != proposed[day])
+        months = defaultdict(list)
+        for day in changed:
+            date = dt.datetime.strptime(day, "%d-%m-%Y").date()
+            months[date.year, date.month].append((day, date.isoformat()))
+        name = Path(path).stem
+        for (year, month), days in months.items():
+            html = official._fetch_month_html(name, year, month)
+            draws = official.parse_month_numbers_html(name, html, year, month)
+            published = defaultdict(list)
+            for draw in draws:
+                numbers = draw.numbers if draw.joker is None else (*draw.numbers, draw.joker)
+                if numbers not in published[draw.draw_date]:
+                    published[draw.draw_date].append(numbers)
+            for day, iso in days:
+                if proposed[day] != published[iso]:
+                    return f"loto.ro nu confirma numerele si ordinea extragerilor din {day}"
+    except (OSError, ValueError, csv.Error, subprocess.SubprocessError) as exc:
+        return f"verificarea pe loto.ro a esuat: {exc}"
+    return None
+
+
 def main(argv: list[str]) -> int:
+    git = None
+    root = None
+    if argv[:1] == ["--official-appends"]:
+        if len(argv) < 4:
+            return 2
+        git, root = argv[1], Path(argv[2])
+        argv = argv[3:]
     for path in argv:
-        reason = check_history(path) or "ok"
+        reason = check_history(path, root)
+        if reason is None and git is not None:
+            reason = _check_official_appends(path, root, git)
+        reason = reason or "ok"
         # Citit de PowerShell cu pagina de cod a consolei: o linie, numai ASCII.
         reason = " ".join(reason.split())
         print(reason.encode("ascii", "backslashreplace").decode("ascii"), flush=True)

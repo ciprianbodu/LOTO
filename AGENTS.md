@@ -1668,9 +1668,7 @@ python -c "from loto_enterprise.benchmark.curated import load_curated,load_per_g
   14,15,28,10,25,26, in ordinea extragerii, dupa arhiva oficiala loto.ro,
   fanatik.ro si stiripesurse.ro. Pe loto.ro, octombrie 2024 coincide acum
   integral cu CSV-urile la toate trei jocurile (9 extrageri fiecare). Copia
-  exista si pe loto49.ro, sursa `update_csv.py`: scraperul adauga numai
-  extrageri cu data >= ultima stocata, deci nu o reintroduce; un import
-  complet de acolo ar face-o.
+  exista în 2026 și pe sursa secundară folosită atunci de actualizator.
 - `test_externe_history.py::test_no_draw_repeats_the_previous_one` respinge doua
   randuri consecutive cu aceleasi numere principale in toate cele 13 CSV-uri din
   `_ISTORIC/` si `_ISTORIC/externe/` (§4.1). Era singura pereche.
@@ -2075,11 +2073,16 @@ După publicarea deciziei, Re-Bench din interfață rulează automat comparația
 
 În setările pentru România, glisorul „Pool Joker (Urna 2)” controlează câte bile din clasamentul urnei a doua apar în rezultat. Setarea acceptă 1–20 și pornește de la 5. Lista și frecvențele candidaților se calculează din istoricul Urnei 2. Prima bilă din listă este cea atașată fiecărei variante a schemei LR. Costul, premiile și verificarea walk-forward se calculează pe combinațiile jucate.
 
-### Actualizarea arhivei Loto 5/40 — 2026-11-20
+### Arhivele extragerilor din România
 
-Arhiva folosită de actualizator se oprea la 15 noiembrie, în timp ce Loteria Română publicase extragerea din 19 noiembrie. Rândul verificat, în ordinea extragerii, este 37, 9, 19, 20, 33, 17. Când arhiva 5/40 rămâne în urma unei date deja înregistrate în CSV sau la un alt joc românesc, actualizatorul verifică și arhiva oficială. Adăugarea este condiționată de concordanța între surse și de regulile obișnuite de validare a istoricului. [Rezultatul oficial](https://www.loto.ro/loto-new/newLotoSiteNexioFinalVersion/web/app2.php/jocuri/540_si_super_noroc/rezultate_extrageri.html)
-
-Dacă loto49.ro publică un rând invalid în ultimele 60 de zile verificate sau după ultima extragere salvată, importul 5/40 și Joker confruntă ziua cu arhiva lunară loto.ro chiar dacă sursa secundară a publicat deja extrageri ulterioare. La 5/40 verifică distinct a șasea bilă. Fiecare rând invalid cere o extragere oficială distinctă de cele secundare valide din acea zi. Dacă sursele valide se contrazic sau confirmarea oficială lipsește, CSV-ul rămâne intact. Pe 22.11.2026, loto49.ro repeta bila 9 în locul bilei 6. [Revista oficială](https://www.loto.ro/storage/2026/11/2026_47.pdf) · [Omologarea extragerii din 26.11.2026](https://www.loto.ro/storage/2026/11/Loto-540-5-1.pdf)
+Loto 6/49, Loto 5/40 și Joker folosesc exclusiv arhivele lunare de pe loto.ro. Comanda
+`python scripts/analysis/rearchive_lr.py DIRECTOR_NOU` salvează răspunsurile oficiale,
+amprentele, CSV-urile cu extragerile publicate și o copie reconciliată a istoricului local.
+Opțiunea `--replay` repetă verificarea din capturile salvate. Raportul identifică separat
+lunile indisponibile, paginile care afișează altă perioadă și rândurile fără confirmare
+lunară. La început de lună, data din antetul jocului poate fi confruntată cu numerele
+și data din ultima lună publicată. Paginile consultate sunt cele oficiale pentru
+[6/49](https://www.loto.ro/?p=3872), [5/40](https://www.loto.ro/?p=3917) și [Joker](https://www.loto.ro/?p=3899).
 
 ### Selecția dinamică a metodei pentru scheme LR — 2026-11-19
 
@@ -2463,25 +2466,13 @@ UI-ul face polling la o secunda, fara reload complet.
   compară primele cinci ca mulțime și a șasea bilă separat. La Joker compară
   și bila din urna a doua. Păstrează ordinea oficială în fișier.
 - Engine, benchmark si walk-forward folosesc `draw_validation.py`.
-- `update_csv.py` (loto49.ro, la fiecare pornire) nu scrie nimic pentru un joc,
-  cu linia `EROARE verificare: <motiv>. NU scriu nimic.` si jocul la
-  NEACTUALIZATE (ACTUALIZARI si START_8000 avertizeaza in consola), cand: un
-  rand de pe site datat la sau dupa ultima extragere stocata e invalid
-  (numere repetate, in afara intervalului, Joker gresit, data imposibila sau
-  in viitor) ori necitibil (o data fara rand potrivit dupa ea: cifra in plus,
-  litera, celula lipsa; fiecare numar se termina inaintea unei cifre sau
-  cratime, deci o celula lipsa nu mai imprumuta „20” din anul urmator); zilele
-  comune site-CSV din ultimele 60 de zile (`CHECK_DAYS`) difera (comparate pe
-  data ZZ-LL-AAAA si Joker numeric; in ziua ultimei extrageri stocate site-ul
-  poate avea in plus a doua extragere a zilei, dar un rand stocat schimbat pe
-  site nu mai intra drept a doua extragere); pagina nu contine nicio extragere (nu mai e raportata „la zi”); CSV-ul
-  stocat nu are nicio data lizibila (trunchiat, gol, codare stricata; din
-  2026-10-22, inainte jocul era sarit fara avertisment). Diferentele
-  mai vechi de 60 de zile nu blocheaza (pagina 5/40 merge pana in 1995 si are
-  inca 24-10-2024 gresit). O corectura locala din ultimele 60 de zile,
-  nepreluata de loto49.ro, opreste update-ul jocului pana la corectura
-  site-ului sau iesirea zilei din fereastra; mesajul spune sa se adauge manual
-  extragerile noi.
+- La pornire, `update_csv.py` consultă exclusiv loto.ro pentru jocurile românești.
+  Compară extragerile din cele 60 de zile care preced ultima dată salvată și parcurge
+  lunile următoare până în prezent. Citește bilele în ordinea publicării chiar când
+  un premiu din tabel nu poate fi interpretat. Dacă pagina publică o dată sau numere
+  incompatibile, verificarea oprește scrierea pentru acel joc și indică motivul.
+  O tragere suplimentară distinctă din ultima zi se poate adăuga după verificarea
+  extragerii deja salvate. Scrierea este atomică și revalidează fișierul sub lock.
 - `update_externe.py`: parserul spaniol accepta ziua si luna fara zero in fata
   (`Jue-1-10-2026`); inainte pierdea zilele 1-9 ale fiecarei luni (CSV-ul
   versionat nu are 01, 03 si 05-10-2026; prima rulare ACTUALIZARI le adauga).
@@ -2732,18 +2723,19 @@ UI-ul face polling la o secunda, fara reload complet.
   `verifica_istoric.py` (registrul loteriilor, antetul geometriei, date
   ZZ-LL-AAAA scrise canonic, nedescrescatoare si cel mult cu o zi dupa azi (un
   an tastat gresit, 2062, devenea ultima extragere si oprea `update_csv` pe
-  toate statiile), `valid_draw_matrix` pe tot fisierul, inclusiv a doua urna, fara
-  rand care repeta numerele celui anterior, §4.1), cu Python-ul venv-ului primit
-  de la lansatoare prin `-PythonExe`. Fara venv raman
-  verificarile git, cu mesaj; o validare care nu ruleaza pana la capat (cod de
-  iesire nenul, timeout) nu accepta nimic. Fiecare refuz apare ca
+  toate statiile), `valid_draw_matrix` pe tot fisierul, inclusiv a doua urna, fără
+  duplicarea aceleiași combinații din aceeași zi, conform §4.1), cu Python-ul venv-ului primit
+  de la lansatoare prin `-PythonExe`. Publicarea automată verifică pe loto.ro zilele adăugate
+  în CSV-urile românești, inclusiv numerele și ordinea din fiecare urnă. Lipsa
+  interpretului sau a confirmării oficiale oprește publicarea jocului afectat.
+  Fiecare refuz apare ca
   `[GIT] [REFUZAT] <fisier> - <motiv>`, iese din index (`reset -q`; fisierul
   ramane neatins pe disc, iar un commit manual nu-l preia pe tacute) si nu
   opreste pornirea (exit 0); refuzul se repeta la fiecare pornire, pana la
   rezolvare. O corectura voita (un rand gresit) se comite manual.
   Fisierele acceptate se comit cu `commit --only -- <fisiere>`: verifica `main`,
   nu include cod deja staged, iar caile explicite tin afara fisierele refuzate
-  (`--only` citeste arborele de lucru). Push-ul esuat se reincearca chiar fara
+  (`--only` citește copia extrasă din index și verificată pe loto.ro pentru jocurile românești). Push-ul esuat se reincearca chiar fara
   extrageri noi, inclusiv langa o schimbare refuzata. Inainte de push face
   `fetch`. Daca doar `_ISTORIC` a divergat si arborele e curat, commit-ul este
   repus peste `origin/main`; la conflict, `rebase --abort`. Modificarile

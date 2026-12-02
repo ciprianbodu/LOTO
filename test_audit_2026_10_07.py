@@ -108,9 +108,9 @@ def _istoric(tmp_path, rows_649, rows_joker=(), rows_540=()):
 def _pages(monkeypatch, istoric, by_game: dict[str, str]):
     import update_csv as uc
 
-    url_to_game = {cfg["recent_url"]: key for key, cfg in uc.GAME_CONFIGS.items()}
+    from testdata.official_draw_pages import use_archive
+    use_archive(monkeypatch, by_game)
     monkeypatch.setattr(uc, "_find_istoric_dir", lambda: istoric)
-    monkeypatch.setattr(uc, "_get_page_text", lambda url: by_game.get(url_to_game[url], ""))
     return uc
 
 

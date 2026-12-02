@@ -69,7 +69,7 @@ if not "%VERIFY_RC%"=="0" (
 )
 
 REM ===== Auto-update CSV extrageri, best-effort =====
-REM Detecteaza extrageri noi pe loto49.ro si le adauga in _ISTORIC fara sa
+REM Detecteaza extrageri noi exclusiv pe loto.ro si le adauga in _ISTORIC fara sa
 REM blocheze pornirea. Exit 0 mereu, chiar si la eroare de retea. Un joc
 REM neactualizat (refuz, CSV deschis in Excel, eroare de retea) apare in consola.
 if exist "%VENV_DIR%\Scripts\python.exe" (

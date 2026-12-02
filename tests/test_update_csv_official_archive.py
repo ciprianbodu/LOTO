@@ -1,6 +1,5 @@
 """Verifică în izolare completarea arhivei recente cu rezultatele oficiale."""
 from datetime import date
-from types import SimpleNamespace
 
 import pytest
 
@@ -14,43 +13,28 @@ class FixedDate(date):
         return cls(2026, 11, 25)
 
 
-def run_update(tmp_path, monkeypatch, game, stored, recent, official):
-    histories = {
-        "loto_6_49": ("22-11-2026,44,23,12,37,19,18",),
-        "joker": ("22-11-2026,14,15,29,18,25,20",),
-        "loto_5_40": ("22-11-2026,37,12,9,20,21,6",),
-    }
-    histories[game] = stored
-    pages = {
-        "loto_6_49": "2026-11-22 44 23 12 37 19 18",
-        "joker": "2026-11-22 14 15 29 18 25 + 20",
-        "loto_5_40": "2026-11-22 37 12 9 20 21 6",
-    }
-    pages[game] = recent
-    for key, rows in histories.items():
-        config = updater.GAME_CONFIGS[key]
-        tail = "joker" if config["has_joker"] else "n6"
-        csv_path = tmp_path / config["csv_name"]
-        csv_path.write_text("\n".join((f"date,n1,n2,n3,n4,n5,{tail}", *rows, "")), encoding="utf-8")
-    target = tmp_path / updater.GAME_CONFIGS[game]["csv_name"]
+def run_update(tmp_path, monkeypatch, game, stored, official):
+    from testdata.official_draw_pages import draw_block, month_page
+
+    config = updater.GAME_CONFIGS[game]
+    tail = "joker" if config["has_joker"] else "n6"
+    target = tmp_path / config["csv_name"]
+    target.write_text("\n".join((f"date,n1,n2,n3,n4,n5,{tail}", *stored, "")), encoding="utf-8")
     before = target.read_bytes()
     monkeypatch.setattr(updater, "date", FixedDate)
+    monkeypatch.setattr(updater, "GAME_CONFIGS", {game: config})
     monkeypatch.setattr(updater, "_find_istoric_dir", lambda: tmp_path)
-    monkeypatch.setattr(updater, "_get_page_text", {
-        config["recent_url"]: pages[key] for key, config in updater.GAME_CONFIGS.items()
-    }.__getitem__)
 
     def fetch(key, year, month, *, timeout):
-        assert (key, year, month, timeout) == (game, 2026, 11, updater.TIMEOUT_S)
-        return official if isinstance(official, str) else "<html></html>"
-
-    def parse(key, html, year, month):
-        assert (key, html, year, month) == (game, "<html></html>", 2026, 11)
-        return [SimpleNamespace(draw_date=day, numbers=numbers, joker=joker) for day, numbers, joker in official]
+        assert key == game and timeout == updater.TIMEOUT_S
+        if month == 11 and isinstance(official, str):
+            return official
+        rows = official if not isinstance(official, str) else []
+        body = "".join(draw_block(game, date.fromisoformat(day), numbers, joker)
+                       for day, numbers, joker in rows if day.startswith(f"{year}-{month:02d}-"))
+        return month_page(game, year, month, body)
 
     monkeypatch.setattr(official_prizes, "_fetch_month_html", fetch)
-    if not isinstance(official, str):
-        monkeypatch.setattr(official_prizes, "parse_month_html", parse)
     return updater.update_all(), target, before
 
 
@@ -65,7 +49,7 @@ def test_joker_official_archive_adds_or_confirms_latest_with_joker_ball(tmp_path
         ("2026-11-22", (14, 15, 29, 18, 25), 20),
     ]
     count, target, before = run_update(
-        tmp_path, monkeypatch, "joker", stored, "2026-11-19 44 7 18 15 16 + 6", official,
+        tmp_path, monkeypatch, "joker", stored, official,
     )
     assert count == (0 if stored_latest else 1)
     assert target.read_text(encoding="utf-8").splitlines()[1:] == [
@@ -74,7 +58,7 @@ def test_joker_official_archive_adds_or_confirms_latest_with_joker_ball(tmp_path
     if stored_latest:
         assert target.read_bytes() == before
     status = capsys.readouterr().out
-    assert "loto.ro confirmă până la 22-11-2026" in status
+    assert "site=22-11-2026" in status
     assert "NEACTUALIZATE" not in status
 
 
@@ -85,36 +69,20 @@ def test_joker_official_archive_refuses_conflicting_joker_ball_in_overlap(tmp_pa
     ]
     count, target, before = run_update(
         tmp_path, monkeypatch, "joker", ["19-11-2026,44,7,18,15,16,6"],
-        "2026-11-19 44 7 18 15 16 + 6", official,
+        official,
     )
     assert count == 0 and target.read_bytes() == before
     status = capsys.readouterr().out
     assert "diferă" in status and "+ 6" in status and "+ 7" in status
 
 
-@pytest.mark.parametrize(("day", "reason"), [
-    (22, None),
-    (21, "loto.ro nu confirmă o extragere din 21-11-2026"),
-    (19, "arhiva secundară loto49.ro"),
-    (26, "arhiva secundară loto49.ro"),
-])
-def test_540_invalid_secondary_row_requires_a_valid_official_replacement(tmp_path, monkeypatch, capsys, day, reason):
-    recent = f"2026-11-19 37 9 19 20 33 17 2026-11-{day} 37 12 9 20 21 9"
-    official = [
-        ("2026-11-19", (37, 9, 19, 20, 33, 17), None),
-        ("2026-11-22", (37, 12, 9, 20, 21, 6), None),
-    ]
+@pytest.mark.parametrize("game", ["loto_5_40", "loto_6_49", "joker"])
+def test_official_outage_preserves_each_history(tmp_path, monkeypatch, capsys, game):
     count, target, before = run_update(
-        tmp_path, monkeypatch, "loto_5_40", ["19-11-2026,37,9,19,20,33,17"], recent, official,
+        tmp_path, monkeypatch, game, ["19-11-2026,1,2,3,4,5,6"], "<html>offline</html>",
     )
-    status = capsys.readouterr().out
-    if reason is None:
-        assert count == 1
-        assert target.read_text(encoding="utf-8").splitlines()[-1] == "22-11-2026,37,12,9,20,21,6"
-        assert "NEACTUALIZATE" not in status
-    else:
-        assert count == 0 and target.read_bytes() == before
-        assert reason in status and "NEACTUALIZATE: Loto 5/40" in status
+    assert count == 0 and target.read_bytes() == before
+    assert "NEACTUALIZATE" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(("stored_latest", "count_expected"), [
@@ -130,8 +98,7 @@ def test_540_official_tail_checks_sixth_ball_without_reordering_first_five(
         ("2026-11-23", (1, 2, 3, 4, 5, 6), None),
     ]
     stored = ["19-11-2026,9,37,19,20,33,17", stored_latest]
-    recent = "2026-11-19 37 9 19 20 33 17 2026-11-22 37 12 9 20 21 9"
-    count, target, before = run_update(tmp_path, monkeypatch, "loto_5_40", stored, recent, official)
+    count, target, before = run_update(tmp_path, monkeypatch, "loto_5_40", stored, official)
     status = capsys.readouterr().out
     assert count == count_expected
     if count_expected:
@@ -139,7 +106,7 @@ def test_540_official_tail_checks_sixth_ball_without_reordering_first_five(
         assert "NEACTUALIZATE" not in status
     else:
         assert target.read_bytes() == before
-        assert "a șasea bilă este 37 în CSV și 6 la loto.ro" in status
+        assert "extragerile din 22-11-2026 diferă" in status
 
 
 
@@ -189,9 +156,6 @@ def test_official_archive_saves_main_before_supplement(tmp_path, monkeypatch, ga
         stored.append(main_row)
     if stored_kind in ("supplement", "both"):
         stored.append(supplement_row)
-    recent = "2026-11-19 " + " ".join(map(str, previous))
-    if jokers[0] is not None:
-        recent += f" + {jokers[0]}"
     html = (
         '<select name="select-year"><option value="2026" selected>2026</option></select>'
         '<select name="select-month"><option value="11" selected>Noiembrie</option></select>'
@@ -200,7 +164,7 @@ def test_official_archive_saves_main_before_supplement(tmp_path, monkeypatch, ga
         + _draw_block(heading, "19.11.2026", previous, jokers[0])
     )
 
-    count, target, _ = run_update(tmp_path, monkeypatch, game, stored, recent, html)
+    count, target, _ = run_update(tmp_path, monkeypatch, game, stored, html)
 
     assert count == 3 - len(stored)
     assert target.read_text("utf-8").splitlines()[1:] == [prior_row, main_row, supplement_row]
@@ -217,7 +181,7 @@ def test_unlabelled_double_draw_keeps_existing_order_when_completing_the_date(tm
             + _draw_block("5/40", "22.11.2026", first)
             + _draw_block("5/40", "22.11.2026", second)
             + _draw_block("5/40", "19.11.2026", prior))
-    count, target, _ = run_update(tmp_path, monkeypatch, "loto_5_40", saved, "2026-11-19 1 3 5 7 9 11", html)
+    count, target, _ = run_update(tmp_path, monkeypatch, "loto_5_40", saved, html)
     assert count == 1
     assert target.read_text("utf-8").splitlines()[1:] == [*saved, "22-11-2026,2,4,6,8,10,12"]
 
@@ -236,3 +200,40 @@ def test_concurrent_supplement_is_recognized_and_only_the_new_day_is_reordered(t
     snapshot = target.read_bytes()
     assert updater._append_rows_atomic(target, current, False, 6, **args) == 0
     assert target.read_bytes() == snapshot
+
+
+@pytest.mark.parametrize("page_kind", ["previous", "empty", "mixed", "truncated"])
+@pytest.mark.parametrize("published,header_bonus", [
+    (date(2026, 11, 29), 6), (date(2026, 11, 29), 7), (date(2026, 12, 1), 6),
+])
+def test_latest_official_header_must_agree_with_the_monthly_archive(monkeypatch, page_kind, published, header_bonus):
+    from testdata.official_draw_pages import archived_numbers, draw_block, latest_panel, month_page
+
+    game = "joker"
+    latest = date(2026, 11, 29)
+    previous = archived_numbers(game, 2026, 11, "2026-11-29 1 2 3 4 5 + 6")
+    numbers = (1, 2, 3, 4, 5)
+    body = latest_panel(game, published, numbers, header_bonus)
+    if page_kind != "empty":
+        body += draw_block(game, latest, numbers, 6)
+    if page_kind == "mixed":
+        body += draw_block(game, date(2026, 12, 1), numbers, 6)
+    current = month_page(game, 2026, 12, body)
+    if page_kind == "truncated":
+        current = current.removesuffix("</html>")
+    calls = []
+
+    def official_only(key, year, month, *, timeout):
+        assert (key, year) == (game, 2026)
+        calls.append(month)
+        return {11: previous, 12: current}[month]
+
+    monkeypatch.setattr(official_prizes, "_fetch_month_html", official_only)
+    if page_kind in {"previous", "empty"} and published == latest and header_bonus == 6:
+        draws, cutoff = updater._official_draws(game, date(2026, 11, 1), date(2026, 12, 2))
+        assert cutoff == (latest if page_kind == "previous" else None)
+        assert [(d["date"], d["joker"]) for d in draws] == [(latest, 6)]
+    else:
+        with pytest.raises(ValueError):
+            updater._official_draws(game, date(2026, 11, 1), date(2026, 12, 2))
+    assert calls == [11, 12]

@@ -167,37 +167,27 @@ def test_a_non_ascii_line_spoils_only_its_own_budget_section():
 # --------------------------------------------------------------------------- #
 
 
-def test_a_joker_row_with_an_extra_cell_is_refused_not_rewritten():
-    # Înainte: al șaselea număr devenea Joker-ul (7), iar Joker-ul real (12) se pierdea.
-    page = "2026-10-15 1 2 3 4 5 + 6 2026-10-19 3 9 17 28 41 7 + 12 (adsbygoogle"
-    rejected: list = []
-    draws = uc._extract_draws(page, 5, True, None, 45, 20, rejected=rejected)
-    assert [d["date"] for d in draws] == [dt.date(2026, 10, 15)]
-    assert [r["date"] for r in rejected] == [dt.date(2026, 10, 19)]
-    assert rejected[0]["reason"] == "rând necitibil"
+@pytest.mark.parametrize(("game", "page"), [
+    ("joker", "2026-10-15 1 2 3 4 5 + 6 2026-10-19 3 9 17 28 41 7 + 12"),
+    ("loto_6_49", "2026-10-15 1 2 3 4 5 6 2026-10-19 3 9 17 28 41 45 7"),
+])
+def test_official_row_with_extra_ball_is_refused(game, page):
+    from loto_enterprise.core import official_prizes
+    from testdata.official_draw_pages import archived_numbers
+
+    with pytest.raises(official_prizes.ArchiveError, match="drawn number count"):
+        official_prizes.parse_month_numbers_html(game, archived_numbers(game, 2026, 10, page), 2026, 10)
 
 
-def test_a_6_49_row_with_seven_cells_is_refused():
-    page = "2026-10-15 1 2 3 4 5 6 2026-10-19 3 9 17 28 41 45 7 2026-10-22 7 8 9 10 11 12"
-    rejected: list = []
-    draws = uc._extract_draws(page, 6, False, None, 49, rejected=rejected)
-    assert [d["date"] for d in draws] == [dt.date(2026, 10, 15), dt.date(2026, 10, 22)]
-    assert [r["date"] for r in rejected] == [dt.date(2026, 10, 19)]
+def test_joker_draws_are_read_from_separate_official_blocks():
+    from loto_enterprise.core import official_prizes
+    from testdata.official_draw_pages import archived_numbers
 
-
-def test_site_rows_followed_by_the_next_date_or_text_still_parse():
-    # Forma reală de pe loto49.ro: după ultimul număr vine data următoare sau text.
-    page = (
-        "2026-10-15 33 17 20 22 4 + 16 2026-10-18 16 19 26 45 30 + 13 "
-        "(adsbygoogle = window.adsbygoogle || []).push({});"
-    )
-    rejected: list = []
-    draws = uc._extract_draws(page, 5, True, None, 45, 20, rejected=rejected)
-    assert [(d["main"], d["joker"]) for d in draws] == [
-        ([33, 17, 20, 22, 4], 16),
-        ([16, 19, 26, 45, 30], 13),
+    page = "2026-10-15 33 17 20 22 4 + 16 2026-10-18 16 19 26 45 30 + 13"
+    draws = official_prizes.parse_month_numbers_html("joker", archived_numbers("joker", 2026, 10, page), 2026, 10)
+    assert [(d.numbers, d.joker) for d in draws] == [
+        ((33, 17, 20, 22, 4), 16), ((16, 19, 26, 45, 30), 13),
     ]
-    assert rejected == []
 
 
 TODAY = dt.date(2026, 10, 22)
