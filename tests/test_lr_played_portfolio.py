@@ -35,6 +35,79 @@ def test_grade_counts_duplicate_cost_and_respects_540_sixth():
     assert twice["price_bani"] == 2 * grade["price_bani"]
 
 
+def test_wf_potential_gross_values_all_paid_winners_at_official_units():
+    from dataclasses import replace
+    from loto_enterprise.core.official_prizes import PrizeCategory, PrizeDraw
+    from ui_prizes import PrizeView, walk_forward_prize_text
+
+    numbers = (28, 12, 6, 3, 5, 2)
+    day = "2026-06-28"
+    category = PrizeCategory("III", "4/6", 12, 53231, None, 53231)
+    draw = PrizeDraw("loto_5_40", day, numbers, None, (category,), "https://www.loto.ro/test")
+    row = dict(date=day, numbers=numbers, prize_counts={"III": 5}, paid_variants=128,
+               winning_variants=5, any_prize=True)
+    ready = PrizeView("ready", draw)
+    shown = walk_forward_prize_text("5/40", row, ready)
+    assert shown.text == "2.661,55 lei" and shown.source_url == draw.source_url
+    assert "5 × 532,31 lei" in shown.detail
+    assert "indisponibil" in walk_forward_prize_text("5/40", row, PrizeView("missing")).text.lower()
+    assert walk_forward_prize_text("5/40", dict(row, winning_variants=0, any_prize=False,
+                                                 prize_counts={}), PrizeView()).text == "0,00 lei"
+    assert "neconfirmate" in walk_forward_prize_text("5/40", dict(row, prize_counts=None), ready).text
+    assert "neconfirmate" in walk_forward_prize_text("5/40", dict(row, paid_variants=3), ready).text
+    assert "Neevaluabil" in walk_forward_prize_text("5/40", dict(row, error="pool imposibil"), ready).text
+    report = replace(category, amount_bani=None, winners=0, note="Premiu în natură")
+    shown = walk_forward_prize_text("5/40", row, PrizeView("ready", replace(draw, categories=(report,))))
+    assert "report" in shown.text and report.note in shown.detail
+    assert "indisponibil" in walk_forward_prize_text("5/40", row,
+        PrizeView("ready", replace(draw, numbers=(1, 2, 3, 4, 5, 6)))).text.lower()
+    assert "confirmată" in walk_forward_prize_text("5/40", dict(row, supplementary=True),
+        PrizeView("ready", replace(draw, supplementary=False))).text
+
+
+def test_wf_prize_lookup_keeps_sixth_and_actual_joker_and_skips_zero():
+    from dataclasses import replace
+    from loto_enterprise.core.official_prizes import PrizeCategory, PrizeDraw
+    from ui_prizes import PrizeView, WalkForwardPrizeHistoryLookup, walk_forward_prize_text
+
+    day = "2026-11-15"
+    numbers = (6, 4, 5, 2, 1, 3)
+    category = PrizeCategory("I", "5/5", 1, 123, None, 123)
+    draw = PrizeDraw("loto_5_40", day, numbers, None, (category,), "https://www.loto.ro/test")
+    row = dict(date=day, numbers=numbers, prize_counts={"I": 1})
+    requested = []
+
+    class Cache:
+        def get_draws(self, game, keys):
+            requested.extend(keys)
+            return [draw] * len(keys)
+
+    lookup = WalkForwardPrizeHistoryLookup("5/40", cache_factory=Cache)
+    lookup.request([row, dict(row, numbers=(1, 2, 3, 4, 5, 6), prize_counts={})])
+    lookup.wait_idle()
+    assert requested == [(day, numbers, None)]
+    assert walk_forward_prize_text("5/40", row, lookup.view(row)).text == "1,23 lei"
+    wrong_sixth = dict(row, numbers=(6, 4, 5, 2, 3, 1))
+    assert "I/II neconfirmată" in walk_forward_prize_text("5/40", wrong_sixth, lookup.view(row)).text
+    assert "I/II neconfirmată" in walk_forward_prize_text("5/40", row,
+        PrizeView("ready", replace(draw, order_known=False))).text
+    lookup.close()
+
+    bonus_row = dict(row, numbers=numbers[:5], joker_drawn=7, prize_counts={"VII": 2})
+    bonus_lookup = WalkForwardPrizeHistoryLookup("joker", cache_factory=Cache)
+    bonus_lookup.request([bonus_row])
+    bonus_lookup.wait_idle()
+    assert requested[-1] == (day, numbers[:5], 7)
+    bonus_draw = replace(draw, game="joker", numbers=numbers[:5], joker=7,
+                         categories=(replace(category, category="VII", matches_label="2/5+J"),))
+    assert walk_forward_prize_text("joker", bonus_row, PrizeView("ready", bonus_draw)).text == "2,46 lei"
+    assert "indisponibil" in walk_forward_prize_text("joker", bonus_row,
+        PrizeView("ready", replace(bonus_draw, joker=8))).text.lower()
+    assert "neconfirmată" in walk_forward_prize_text("joker", dict(bonus_row, joker_drawn=None),
+        PrizeView("ready", bonus_draw)).text
+    bonus_lookup.close()
+
+
 def test_daily_policy_replays_real_generator_and_ignores_later_draws():
     rng = np.random.default_rng(82)
     frame = pd.DataFrame([rng.choice(range(1, 50), 6, replace=False) for i in range(23)],

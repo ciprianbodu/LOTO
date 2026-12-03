@@ -51,34 +51,123 @@ def _yes_no(value):
     return "Da" if value else "Nu"
 
 
-def _draw_table(draws, inverse, joker):
-    fields = [("date", "Extragere"), ("training_rows", "Extrageri anterioare"), ("numbers", "Numere extrase")]
+def _balls(values, matches):
+    return [{"n": number, "hit": number in matches} for number in values or ()]
+
+
+def _best_witness(game, draw):
+    """Recover one actual best line from the zones saved for this draw."""
+    from covering.lr_schemes import best_variant
+    from covering.lr_selection import resolve_lr_scheme
+
+    if draw.get("error"):
+        return {"witness": "Bilet neevaluabil"}
+    if not draw.get("tickets") or draw.get("ticket_hits") is None:
+        return {"witness": "Raportul nu conține un bilet LR verificabil."}
+    try:
+        lot = require_lottery(game, "RO")
+        drawn = draw["numbers"]
+        if len(set(drawn)) != lot.draw_n or len(drawn) != lot.draw_n:
+            raise ValueError("Rezultat incomplet")
+        matches = set(drawn)
+        best = None
+        best_rank = (-1, False)
+        for ticket_no, ticket in enumerate(draw["tickets"], start=1):
+            if not 1 <= len(ticket) <= lot.per_ticket:
+                raise ValueError("Număr de zone nevalid")
+            for zone_no, zone in enumerate(ticket, start=1):
+                pool = zone["numbers"]
+                if list(pool) != sorted(set(pool)) or not all(type(n) is int and 1 <= n <= lot.max_n for n in pool):
+                    raise ValueError("Numere de zonă nevalide")
+                scheme = resolve_lr_scheme(lot.geometry, zone["code"], len(pool))
+                bonus = zone.get("joker")
+                if lot.geo.second:
+                    if type(bonus) is not int or not 1 <= bonus <= lot.geo.second.max_n:
+                        raise ValueError("Bila Joker a zonei lipsește sau este nevalidă")
+                elif bonus is not None:
+                    raise ValueError("Joc cu o singură urnă")
+                numbers, hits = best_variant(scheme, pool, drawn)
+                joker_hit = bonus is not None and bonus == draw.get("joker_drawn")
+                if (hits, joker_hit) > best_rank:
+                    best_rank = (hits, joker_hit)
+                    best = {
+                        "witness": f"Cod {scheme.code} · bilet {ticket_no} · zona {zone_no}",
+                        "witness_balls": _balls(sorted(numbers), matches),
+                        "witness_joker": bonus,
+                        "witness_joker_hit": joker_hit,
+                    }
+        if best is not None and best_rank[0] == draw["ticket_hits"]:
+            return best
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OSError):
+        logger.debug("Variantă LR indisponibilă pentru %s la %s", game, draw.get("date"), exc_info=True)
+    return {"witness": "Varianta nu a putut fi confirmată din biletul salvat."}
+
+
+# The same high-contrast ink and background work in the light and dark themes.
+# The underline, weight and accessible label also distinguish hits without colour.
+_HIT_STYLE = ("color:#14532d;background:#dcfce7;font-weight:700;"
+              "text-decoration:underline;text-underline-offset:2px;border-radius:3px;padding:0 2px;")
+
+
+def _ball_slot(field):
+    meta = '<div class="text-caption">{{ props.row.witness }}</div>' if field == "witness" else ""
+    bonus = """
+        <span v-if="props.row.witness_joker != null">Joker
+          <span :class="{'lr-hit-number': props.row.witness_joker_hit}"
+                :style="props.row.witness_joker_hit ? 'HIT_STYLE' : ''"
+                :aria-label="props.row.witness_joker_hit ? props.row.witness_joker + ' potrivit' : null"
+          >{{ props.row.witness_joker }}</span>
+        </span>""" if field == "witness" else ""
+    empty = "" if field == "witness" else '<span v-if="!props.row.FIELD_balls.length">—</span>'
+    return ("""<q-td :props="props" data-field="FIELD" style="white-space:normal;min-width:9rem">
+      META <div style="display:flex;flex-wrap:wrap;column-gap:.38rem;">
+        <span v-for="ball in props.row.FIELD_balls" :key="ball.n"
+              :class="{'lr-hit-number': ball.hit}" :style="ball.hit ? 'HIT_STYLE' : ''"
+              :aria-label="ball.hit ? ball.n + ' potrivit' : null">{{ ball.n }}</span>
+        EMPTY BONUS </div></q-td>"""
+            .replace("META", meta).replace("EMPTY", empty).replace("BONUS", bonus)
+            .replace("FIELD", field).replace("HIT_STYLE", _HIT_STYLE))
+
+
+def _draw_table(draws, inverse, joker, *, game=None, expansion=None):
+    from weakref import finalize
+    from nicegui import run
+    from ui_prizes import WalkForwardPrizeHistoryLookup, walk_forward_prize_text
+
+    fields = [("date", "Extragere"), ("numbers", "Numere extrase"), ("witness", "Exemplu de variantă LR cu maximul de potriviri"),
+              ("prize", "Câștig potențial brut"), ("ticket_hits", "Maxim pe o variantă LR"),
+              ("pool", "Pool testat"), ("pool_hits", "Potriviri în pool")]
     if inverse:
         fields.append(("excluded_pool", "Pool direct exclus"))
-    fields.extend([("pool", "Pool testat"), ("pool_hits", "Potriviri în pool"),
-                   ("ticket_hits", "Maxim pe o variantă LR")])
     if joker:
         fields.extend([("joker_drawn", "Bila Joker extrasă"), ("jokers", "Pool Urna 2")])
         if inverse:
             fields.append(("excluded_jokers", "Bile Joker excluse"))
         fields.extend([("joker_hit", "Bila în pool"), ("ticket_joker_hit", "Joker și cel puțin un număr pe aceeași variantă")])
-    fields.append(("objective_hit", "Obiectiv atins"))
+    fields.extend([("objective_hit", "Obiectiv atins"), ("training_rows", "Extrageri anterioare")])
     if any(draw.get("selected_method") for draw in draws):
         fields.append(("selected_method", "Metodă folosită"))
     if any(draw.get("error") for draw in draws):
         fields.append(("error", "Motivul omiterii"))
     columns = [{"name": key, "field": key, "label": label, "align": "left"} for key, label in fields]
     page_size = 10
-
+    lookup = WalkForwardPrizeHistoryLookup(game) if game else None
+    witnesses = {}
     all_indices = range(len(draws))
     hits = [i for i, draw in enumerate(draws) if (draw.get("ticket_hits") or 0) >= 4]
     indices = all_indices
     only_hits = ui.checkbox(f"Arată doar extragerile cu 4+ pe aceeași variantă ({len(hits)})")
+    ui.label("Numerele verzi și subliniate arată potrivirile. La numerele extrase, verdele indică "
+             "prezența în pool. Câștigul potențial însumează premiile tuturor variantelor biletelor "
+             "simulate pentru extragerea respectivă.").classes("text-caption")
+
+    def page_indices(page):
+        start = len(indices) - (page - 1) * page_size
+        return tuple(reversed(indices[max(0, start - page_size):start]))
 
     def rows(page):
-        start = len(indices) - (page - 1) * page_size
         output = []
-        for index in reversed(indices[max(0, start - page_size):start]):
+        for index in page_indices(page):
             draw = draws[index]
             row = {key: draw.get(key) if draw.get(key) is not None else "—" for key, _ in fields}
             row.update(id=index, date=_date(draw.get("date")))
@@ -90,11 +179,40 @@ def _draw_table(draws, inverse, joker):
             for key in ("objective_hit", "joker_hit", "ticket_joker_hit"):
                 if key in row:
                     row[key] = _yes_no(draw.get(key))
+            numbers = draw.get("numbers") or ()
+            pool = draw.get("pool") or ()
+            row.update(numbers_balls=_balls(numbers, pool), pool_balls=_balls(pool, numbers),
+                       witness_balls=[], witness_joker=None, witness_joker_hit=False,
+                       witness="Se verifică varianta…" if draw.get("tickets") and game else
+                               "Raportul nu conține un bilet LR verificabil.")
+            if draw.get("error"):
+                row["witness"] = "Bilet neevaluabil"
+            if joker:
+                joker_drawn = draw.get("joker_drawn")
+                joker_pool = draw.get("jokers") or ()
+                row["joker_drawn_balls"] = _balls([joker_drawn] if joker_drawn is not None else [], joker_pool)
+                row["jokers_balls"] = _balls(joker_pool, [joker_drawn])
+            row.update(witnesses.get(index, {}))
+            if lookup is not None:
+                prize = walk_forward_prize_text(game, draw, lookup.view(draw))
+                row.update(prize=prize.text, prize_detail=prize.detail, prize_source=prize.source_url)
             output.append(row)
         return output
 
     table = ui.table(columns=columns, rows=rows(1), row_key="id", pagination={"rowsPerPage": 0})
-    table.props("dense flat hide-bottom").classes("w-full max-w-full")
+    table.props("dense flat hide-bottom").classes("w-full max-w-full lr-wf-history")
+    for field in ("numbers", "pool", "witness", *(("joker_drawn", "jokers") if joker else ())):
+        table.add_slot(f"body-cell-{field}", _ball_slot(field))
+    table.add_slot("body-cell-prize", """
+        <q-td :props="props" data-field="prize" style="white-space:normal;min-width:10rem;max-width:23rem">
+          <div :title="props.row.prize === '0,00 lei' ? props.row.prize_detail : null">{{ props.row.prize }}</div>
+          <details v-if="props.row.prize_source || (props.row.prize_detail && props.row.prize !== '0,00 lei')">
+            <summary class="cursor-pointer">Detalii</summary>
+            <div class="text-caption">{{ props.row.prize_detail }}</div>
+            <a v-if="props.row.prize_source" :href="props.row.prize_source"
+               target="_blank" rel="noopener noreferrer">Sursa oficială</a>
+          </details>
+        </q-td>""")
 
     def change_page(event):
         table.rows = rows(int(event.value))
@@ -115,6 +233,33 @@ def _draw_table(draws, inverse, joker):
         table.rows = rows(1)
 
     only_hits.on_value_change(change_filter)
+    if lookup is None:
+        return
+    finalize(table, lookup.close)
+    last_indices = None
+    last_version = -1
+
+    def load_witnesses(missing):
+        return {i: _best_witness(game, draws[i]) for i in missing}
+
+    async def refresh_details():
+        nonlocal last_indices, last_version
+        if expansion is not None and not expansion.value:
+            return
+        visible = page_indices(int(pager.value))
+        if last_indices != visible or lookup.retry_due:
+            lookup.request([draws[i] for i in visible])
+        missing = [i for i in visible if i not in witnesses]
+        if missing:
+            witnesses.update(await run.io_bound(load_witnesses, missing))
+        if table.is_deleted or page_indices(int(pager.value)) != visible:
+            return
+        version = lookup.version
+        if missing or last_indices != visible or last_version != version:
+            table.rows = rows(int(pager.value))
+        last_indices, last_version = visible, version
+
+    ui.timer(.35, refresh_details)
 
 
 def _game_result(entry):
@@ -227,8 +372,8 @@ def _game_result(entry):
                     fallback = " · metodă de rezervă" if decision.get("fallback") else ""
                     ui.label(f"{title} · {names}{fallback}").classes("text-caption")
         if draws := result.get("draws"):
-            with ui.expansion(f"Extrageri și bilete verificate · {lr_layout_label(settings, result)}").classes("w-full min-w-0"):
-                _draw_table(draws, result["inverse"], bool(lot.bench_key_urna2))
+            with ui.expansion(f"Extrageri și bilete verificate · {lr_layout_label(settings, result)}").classes("w-full min-w-0") as details:
+                _draw_table(draws, result["inverse"], bool(lot.bench_key_urna2), game=entry["game"], expansion=details)
 
 
 def lr_walk_forward_panel(scope_text, start=None, *, depth_control=None, on_replay_change=None):

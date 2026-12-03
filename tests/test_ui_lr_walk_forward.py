@@ -51,3 +51,20 @@ def test_render_saved_joker_validation_alongside_changed_selection(monkeypatch):
             client.delete()
 
     asyncio.run(scenario())
+
+def test_540_saved_zones_show_the_four_numbers_on_one_paid_variant():
+    draw = {
+        "date": "2026-11-15",
+        "numbers": [13, 2, 40, 16, 10, 18],
+        "pool": [2, 3, 6, 7, 9, 10, 12, 14, 16, 18, 19, 21, 22, 24, 25, 27, 29, 31, 33, 35, 37, 38, 40],
+        "pool_hits": 5,
+        "ticket_hits": 4,
+        "tickets": [[
+            {"code": 25, "pool_size": 11, "numbers": [2, 3, 6, 7, 9, 10, 12, 14, 16, 18, 19], "joker": None},
+            {"code": 26, "pool_size": 12, "numbers": [21, 22, 24, 25, 27, 29, 31, 33, 35, 37, 38, 40], "joker": None},
+        ]],
+    }
+    witness = panel._best_witness("5/40", draw)
+    assert [ball["n"] for ball in witness["witness_balls"]] == [2, 10, 16, 18, 19]
+    assert [ball["n"] for ball in witness["witness_balls"] if ball["hit"]] == [2, 10, 16, 18]
+    assert "25" in witness["witness"]

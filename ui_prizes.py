@@ -400,6 +400,76 @@ class PoolPrizeHistoryLookup(PrizeHistoryLookup):
         return _pool_request(row)
 
 
+def _walk_forward_request(game, row):
+    """Keep the original sixth ball and the actual Joker in the cache query."""
+    from loto_enterprise.core.pool_prize import _GEOMETRY, _number, _numbers
+
+    canonical = _GAMES.get(str(game).strip().casefold())
+    when = _date(row.get("date"))
+    if not when or canonical not in _GEOMETRY:
+        return None
+    _, length, maximum = _GEOMETRY[canonical]
+    try:
+        numbers = _numbers(row.get("numbers"), length, maximum)
+        joker = None
+        if canonical == "joker":
+            joker = _number(row.get("joker_drawn"))
+            if not 1 <= joker <= 20:
+                return None
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return when.isoformat(), numbers, joker
+
+
+class WalkForwardPrizeHistoryLookup(PrizeHistoryLookup):
+    """Fetch official values only when the simulated paid portfolio has winners."""
+
+    def _key(self, row):
+        if row.get("error") or not row.get("prize_counts"):
+            return None
+        return _walk_forward_request(self.game, row)
+
+
+def walk_forward_prize_text(game: str, row: dict, view: PrizeView) -> HitPrizeText:
+    """Gross historical value of every winning paid entry across all LR zones."""
+    from loto_enterprise.core.generated_prize import prize_for_category_counts
+
+    if row.get("error"):
+        return HitPrizeText("Neevaluabil")
+    counts = row.get("prize_counts")
+    if not isinstance(counts, dict) or any(type(n) is not int or n <= 0 for n in counts.values()):
+        return HitPrizeText("Categorii de premiu neconfirmate")
+    wins = sum(counts.values())
+    paid = row.get("paid_variants", wins)
+    if (row.get("winning_variants", wins) != wins or row.get("any_prize", bool(wins)) != bool(wins)
+            or type(paid) is not int or wins > paid):
+        return HitPrizeText("Categorii de premiu neconfirmate")
+    if not wins:
+        return HitPrizeText("0,00 lei", detail="Nicio variantă a portofoliului simulat nu a atins o categorie de premiu.")
+    canonical = _GAMES.get(str(game).strip().casefold())
+    request = _walk_forward_request(canonical, row)
+    if request is None:
+        return HitPrizeText("Extragere neconfirmată")
+    if view.state in {"pending", "busy"}:
+        return HitPrizeText("Se încarcă premiile oficiale")
+    draw = view.draw
+    when, numbers, joker = request
+    if (draw is None or canonical != _GAMES.get(str(draw.game).casefold())
+            or _date(when) != _date(draw.draw_date) or set(draw.numbers) != set(numbers)
+            or draw.joker != joker):
+        return HitPrizeText("Premiu oficial indisponibil")
+    if any(row.get(field) is not None and row[field] != getattr(draw, field, None)
+           for field in ("supplementary", "official_id", "draw_order")):
+        return HitPrizeText("Identitatea extragerii nu este confirmată")
+    if canonical == "loto_5_40" and ({"I", "II"} & counts.keys()) and (
+        not draw.order_known or draw.numbers[-1] != numbers[-1]
+    ):
+        return HitPrizeText("Categoria I/II neconfirmată", _official_url(draw.source_url),
+                            "Poziția bilei a șasea din validare nu este confirmată de arhiva oficială.")
+    result = prize_for_category_counts(canonical, counts, draw)
+    return _historical_amount_text(result, draw, _date(when), "Portofoliul simulat din ziua extragerii. ")
+
+
 def history_played_system(game: str, row: dict) -> dict:
     """Keep the persisted official code; old rows reconstruct the cheapest code.
 
@@ -572,9 +642,16 @@ def pool_prize_text(game: str, row: dict, view: PrizeView) -> HitPrizeText:
         variant_prize_groups=groups,
         virtual_full_system=bool(row.get("virtual_full_system")),
         joker_hit=row.get("best_variant_joker_hit"), pool_numbers=row.get("pool_numbers"))
-    source = _official_url(getattr(view.draw, "source_url", ""))
     when = _date(row.get("label"))
-    published = {str(c.category).strip().upper(): c for c in getattr(view.draw, "categories", ())}
+    basis = (f"{row['system_label']}, reconstituită pe pool-ul de atunci. "
+             if row.get("lr_scheme_code") is not None else "Variante generate în simulare, la premiile unitare publicate. ")
+    return _historical_amount_text(result, view.draw, when, basis)
+
+
+def _historical_amount_text(result, draw, when, basis):
+    source = _official_url(getattr(draw, "source_url", ""))
+    published = {str(c.category).strip().upper(): c for c in getattr(draw, "categories", ())}
+    unit_currency = str(getattr(draw, "currency", "lei") or "lei").strip()
     breakdown = []
     for category, count in result.category_counts.items():
         entry = published.get(category)
@@ -582,13 +659,13 @@ def pool_prize_text(game: str, row: dict, view: PrizeView) -> HitPrizeText:
         value = (_money_number(amount) if isinstance(amount, int) and not isinstance(amount, bool)
                  and amount >= 0 and getattr(entry, "winners", 0) > 0 else "report/valoare nepublicată")
         historical_currency = (when < date(2005, 7, 1) and
-                               str(getattr(view.draw, "currency", "lei") or "lei").strip().casefold() == "lei")
+                               unit_currency.casefold() == "lei")
         unit = (" (monedă istorică neconfirmată, fără conversie)" if historical_currency
-                else " lei") if value != "report/valoare nepublicată" else ""
+                else f" {unit_currency}") if value != "report/valoare nepublicată" else ""
         count_text = f"{count:,}".replace(",", ".")
         breakdown.append(f"cat. {category}: {count_text} × {value}{unit}")
-    basis = (f"{row['system_label']}, reconstituită pe pool-ul de atunci. "
-             if row.get("lr_scheme_code") is not None else "Variante generate în simulare, la premiile unitare publicate. ")
+        if note := getattr(entry, "note", None):
+            breakdown.append(str(note))
     detail = (basis + "; ".join(breakdown) + ". "
               "Valoarea reală s-ar putea modifica dacă ar exista și aceste variante câștigătoare. "
               f"Sursă: Loteria Română; selectați luna {when.strftime('%m/%Y')} în arhivă.")
@@ -596,7 +673,7 @@ def pool_prize_text(game: str, row: dict, view: PrizeView) -> HitPrizeText:
         categories = ", ".join(result.missing_categories)
         suffix = f" (categorii {categories}: report sau valoare nepublicată)" if categories else ""
         return HitPrizeText("indisponibil: " + (result.reason or "premii incomplete") + suffix, source, detail)
-    currency = " lei" if result.status == "ready" else " (monedă istorică neconfirmată, fără conversie)"
+    currency = f" {unit_currency}" if result.status == "ready" else " (monedă istorică neconfirmată, fără conversie)"
     return HitPrizeText(_money_number(result.total_bani) + currency, source, detail)
 
 

@@ -118,6 +118,20 @@ def estimate_generated_prize(game, variants, draw, *, target_numbers, target_dat
     except (AttributeError, TypeError, ValueError, OverflowError) as exc:
         return PoolPrizeEstimate("invalid_context", reason=str(exc))
 
+    return prize_for_category_counts(canonical, counts, draw)
+
+
+def prize_for_category_counts(game, counts, draw):
+    """Value each paid winning variant once at its published unit prize."""
+    canonical = _GAMES.get(str(game).strip().casefold())
+    if canonical is None or canonical != _GAMES.get(str(getattr(draw, "game", "")).strip().casefold()):
+        return PoolPrizeEstimate("draw_mismatch", reason="Jocul extragerii oficiale diferă")
+    when = _date(getattr(draw, "draw_date", None))
+    if not when or not isinstance(counts, Mapping) or any(
+        category not in _LABELS[canonical] or type(n) is not int or n <= 0
+        for category, n in counts.items()
+    ):
+        return PoolPrizeEstimate("invalid_context", reason="Data sau numărul variantelor câștigătoare este invalid")
     if not counts:
         return PoolPrizeEstimate("ready", total_bani=0)
     historical = when < date(2005, 7, 1) and str(getattr(draw, "currency", "lei") or "lei").strip().casefold() == "lei"
