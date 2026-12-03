@@ -304,7 +304,10 @@ def test_fixed_share_uses_only_draws_before_each_full_day(monkeypatch):
     frame, _ = _frame(253)
     frame.loc[251, "date"] = frame.loc[250, "date"]
     seen = []
+    caches = {}
     def fixed_share(lot, plan, scheme, prefix, *, inverse, number_range, objective, **options):
+        cache = options["replay_grades"]
+        assert caches.setdefault(number_range, cache) is cache
         seen.append((len(prefix), number_range, inverse))
         return deepcopy(plan)
     monkeypatch.setattr(lr_ticket_experts, "online_ticket_forecast", fixed_share)
@@ -312,6 +315,7 @@ def test_fixed_share_uses_only_draws_before_each_full_day(monkeypatch):
     result = analysis.compare_budget_ranges(171, FOUR_PLUS, "6/49", {"6/49": ("source.csv", frame)},
                                             inverse=True, selection_policy="online_ticket_experts")
     assert seen == [(origin, limits, True) for limits in analysis.RANGES for origin in (250, 252, 253)]
+    assert len({id(cache) for cache in caches.values()}) == len(analysis.RANGES)
     assert result["days"] == 2 and "Fixed Share" in result["protocol"]
 
 

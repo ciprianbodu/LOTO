@@ -4625,6 +4625,7 @@ def main_page() -> None:
         "lr_restricted_val": SETTINGS.get("lr_restricted_val") is True,
         "lr_fixed_share_val": SETTINGS.get("lr_fixed_share_val") is True,
         "lr_auto_options_val": SETTINGS.get("lr_auto_options_val") is True,
+        "replay_policy": SETTINGS.get("replay_policy", "fixed"),
         "base_choices": {},
     }
     if lr_choices["lr_budget_game"] not in ("all", *(g.game_id for g in _LOT.games_for_country(_LOT.RO))):
@@ -5250,7 +5251,9 @@ def main_page() -> None:
             lr_walk_forward_panel(
                 lambda: f"{_lr_scope_text(lr_choices)} · {lei_text(budget_slider.value)}"
                 + (" · Fixed Share pe bilete" if lr_choices["lr_fixed_share_val"] and not lr_choices["lr_auto_options_val"] else ""),
-                on_replay_change=lambda value: lr_choices.update(replay_policy=value),
+                fixed_share_active=lambda: lr_choices["lr_fixed_share_val"] and not lr_choices["lr_auto_options_val"],
+                initial_replay_policy=lr_choices["replay_policy"],
+                on_replay_change=lambda value: change_lr_choices(replay_policy=value),
                 depth_control=lambda: _walk_forward_depth_selector("Istoric pentru validarea walk-forward LR"),
             )
         general = (ui.expansion("Rulări generale și rezultate recuperate", value=False)

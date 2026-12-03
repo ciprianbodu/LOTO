@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from math import isfinite
 from pathlib import Path
 
@@ -172,7 +173,7 @@ def _summary(draws, days, start):
 def validate_lr_walk_forward(
     game_id, history, *, budget_lei, objective, scheme, inverse, restricted, dynamic, lookback,
     hit_target, joker_size, depth, cancel_path=None, progress_cb=None, replay_policy="fixed", selection_policy=None,
-    budget_mode=None,
+    budget_mode=None, report_cache=None,
 ):
     """Fit on the first chronological segment, then rerank on each prior-date prefix."""
     check = _cancellation(cancel_path)
@@ -212,6 +213,11 @@ def validate_lr_walk_forward(
     if lot.geo.second and (type(joker_size) is not int or not 1 <= joker_size <= lot.geo.second.max_n):
         raise ValueError("Dimensiunea pool-ului Joker pentru Urna 2 este nevalidă.")
     recipe = positional_recipe(plan, played_width, played_slots, solver=restrict_to_pool)
+    if report_cache is not None:
+        previous = report_cache.lookup(lot, scheme, engine, recipe)
+        check(force=True)
+        if previous is not None:
+            return previous
     auto_reason = None
     comparison = {}
     if restricted is None:
@@ -310,6 +316,7 @@ def validate_lr_walk_forward(
                 check=check, recipe=recipe,
             ) for base in scopes
         }
+    replay_grades = OrderedDict() if selection_policy == "online_ticket_experts" else None
     draws = []
     for origin, end in zip(days, (*days[1:], len(matrix)), strict=True):
         check()
@@ -331,7 +338,8 @@ def validate_lr_walk_forward(
                     daily_plan = online_ticket_forecast(
                         lot, plan, scheme, frame.iloc[:origin], inverse=inverse,
                         number_range=LR_RESTRICTED_RANGE if daily_restricted else None, lookback=lookback,
-                        joker_size=joker_size, objective=objective, cancelled=check, recipe=recipe)
+                        joker_size=joker_size, objective=objective, cancelled=check, recipe=recipe,
+                        replay_grades=replay_grades)
                 else:
                     snapshot = paid_by_scope.get(daily_restricted, {}).get(origin)
                     options = {"paid_snapshot": {game_id: snapshot}} if snapshot is not None else {}

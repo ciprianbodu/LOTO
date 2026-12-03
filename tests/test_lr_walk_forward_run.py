@@ -186,3 +186,107 @@ def test_progress_poll_skips_completed_draws_already_available_to_the_panel():
     )
     assert active is None
     assert latest == workflow._state.latest and latest is not workflow._state.latest
+
+
+def test_full_validation_is_reused_after_restart_with_original_time(monkeypatch):
+    from loto_enterprise.core import lr_validation_cache
+    from loto_enterprise.core.lr_validation_cache import ValidationReuse
+
+    frame = pd.DataFrame({"n1": [6, 8]})
+    options = dict(_options(), budget_mode="nearest_single_scheme", restricted=True)
+    job = ("joker", ("joker.csv", frame), options)
+    calls = []
+
+    async def evaluate(_function, game, source, *, progress_cb, cancel_path, report_cache, **settings):
+        digest = str(source[1].iloc[0, 0]) * 64
+        engine = SimpleNamespace(audit={"history_sha256": digest})
+        reused = report_cache.lookup(None, None, engine, SimpleNamespace(complete=True))
+        if reused is not None:
+            return reused
+        calls.append(game)
+        return dict(game=game, scheme_code=settings["scheme"], objective=settings["objective"],
+                    budget_mode=settings["budget_mode"], history_hash=digest[:16], history_rows=2,
+                    restricted_range=list(workflow.LR_RESTRICTED_RANGE), variants=14, price_bani=9850,
+                    draws=[dict(ticket_hits=4)],
+                    summary=dict(rows=1, training_rows=1, evaluated=1, objective_evaluated=1,
+                                 objective_hits=1, provisional_draws=0, fallback_draws=0),
+                    portfolio_refinement={"complete": True, "issues": []})
+
+    def signature(settings, lot, scheme, engine, recipe):
+        return lr_validation_cache._digest((settings, engine.audit["history_sha256"]))
+
+    monkeypatch.setattr(lr_validation_cache, "_signature", signature)
+    monkeypatch.setattr(workflow.run, "io_bound", evaluate)
+    initial = {}
+    assert asyncio.run(workflow.run_lr_walk_forward([job], completed_results=initial))
+    saved = workflow._RESULT_PATH.read_bytes()
+    workflow._state = workflow._RunState()
+    second = {}
+    assert asyncio.run(workflow.run_lr_walk_forward([job], completed_results=second))
+    assert second == initial and calls == ["joker"]
+    assert workflow._RESULT_PATH.read_bytes() == saved and "reutilizată" in workflow.lr_walk_forward_notice()
+    second["joker"]["settings"]["scheme"] = -1
+    assert workflow.lr_walk_forward_snapshot()[2]["entries"][0]["settings"]["scheme"] == 24
+
+    # A corrected older row and a changed configuration both need a fresh evaluation.
+    frame.iloc[0, 0] = 9
+    assert asyncio.run(workflow.run_lr_walk_forward([job], completed_results={}))
+    options["inverse"] = False
+    assert asyncio.run(workflow.run_lr_walk_forward([job], completed_results={}))
+    assert calls == ["joker"] * 3
+
+    saved_report = workflow.lr_walk_forward_snapshot()[2]
+    entry, = saved_report["entries"]
+    entry["result"]["draws"][0]["ticket_hits"] = 0
+    cache = ValidationReuse(entry["settings"], entry)
+    assert cache.lookup(None, None, SimpleNamespace(audit={"history_sha256": "9" * 64}),
+                        SimpleNamespace(complete=True)) is None
+    for field in ("fallback_draws", "provisional_draws"):
+        result = {**entry["result"], "summary": {**entry["result"]["summary"], field: 1}}
+        assert cache.receipt(result) is None
+
+    # A calculation that failed to persist can be viewed but must retry on the next request.
+    options["lookback"] = 25
+
+    def fail_save(*_):
+        raise OSError("disc indisponibil")
+
+    with monkeypatch.context() as failed:
+        failed.setattr(workflow, "atomic_write_json", fail_save)
+        assert not asyncio.run(workflow.run_lr_walk_forward([job], completed_results={}))
+    assert asyncio.run(workflow.run_lr_walk_forward([job], completed_results={}))
+    assert calls == ["joker"] * 5
+
+
+def test_reuse_identity_includes_paid_slots_cost_rules_and_data(monkeypatch):
+    from loto_enterprise.core import lr_validation_cache as cache, method_selector
+
+    recipe = SimpleNamespace(complete=True, identity="paid-positions-slot-1", source_layout="code-24")
+    engine = SimpleNamespace(audit={"history_sha256": "including-the-Joker"}, data=pd.DataFrame(columns=["n1", "joker"]),
+                             _decision_config_path=lambda: None)
+    formulas = {"formulas": "scorer implementation A", "catalog": "code 24 A"}
+    monkeypatch.setattr(cache, "lr_semantics", lambda *args: formulas)
+    monkeypatch.setattr(cache, "_module_rules", lambda *args: "loaded replay modules")
+    monkeypatch.setattr(method_selector, "_load_config", lambda *args: {})
+    settings = _options()
+
+    def key():
+        return cache._signature(settings, None, None, engine, recipe)
+
+    keys = [key()]
+    settings.update(replay_policy="fixed", selection_policy=None, budget_mode=None)
+    assert key() == keys[-1]
+    for option, value in (("inverse", False), ("restricted", True), ("joker_size", 3),
+                          ("selection_policy", "online_ticket_experts"), ("budget_lei", 500),
+                          ("scheme", 23), ("budget_mode", "certified_portfolio")):
+        settings[option] = value
+        keys.append(key())
+    for name in ("identity", "source_layout"):
+        setattr(recipe, name, "new-recipe")
+        keys.append(key())
+    for name in ("formulas", "catalog"):
+        formulas[name] = "changed"
+        keys.append(key())
+    engine.audit["history_sha256"] = "corrected sixth ball or bonus"
+    keys.append(key())
+    assert len(set(keys)) == len(keys)

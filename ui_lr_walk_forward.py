@@ -120,11 +120,12 @@ def _ball_slot(field):
         </span>""" if field == "witness" else ""
     empty = "" if field == "witness" else '<span v-if="!props.row.FIELD_balls.length">—</span>'
     return ("""<q-td :props="props" data-field="FIELD" style="white-space:normal;min-width:9rem">
-      META <div style="display:flex;flex-wrap:wrap;column-gap:.38rem;">
+      <span class="lt-sm lr-range-cell-label">{{ props.col.label }}</span>
+      <div>META <div style="display:flex;flex-wrap:wrap;column-gap:.38rem;">
         <span v-for="ball in props.row.FIELD_balls" :key="ball.n"
               :class="{'lr-hit-number': ball.hit}" :style="ball.hit ? 'HIT_STYLE' : ''"
               :aria-label="ball.hit ? ball.n + ' potrivit' : null">{{ ball.n }}</span>
-        EMPTY BONUS </div></q-td>"""
+        EMPTY BONUS </div></div></q-td>"""
             .replace("META", meta).replace("EMPTY", empty).replace("BONUS", bonus)
             .replace("FIELD", field).replace("HIT_STYLE", _HIT_STYLE))
 
@@ -156,10 +157,11 @@ def _draw_table(draws, inverse, joker, *, game=None, expansion=None):
     all_indices = range(len(draws))
     hits = [i for i, draw in enumerate(draws) if (draw.get("ticket_hits") or 0) >= 4]
     indices = all_indices
-    only_hits = ui.checkbox(f"Arată doar extragerile cu 4+ pe aceeași variantă ({len(hits)})")
-    ui.label("Numerele verzi și subliniate arată potrivirile. La numerele extrase, verdele indică "
-             "prezența în pool. Câștigul potențial însumează premiile tuturor variantelor biletelor "
-             "simulate pentru extragerea respectivă.").classes("text-caption")
+    with ui.row().classes("w-full items-center gap-x-4 gap-y-1"):
+        only_hits = ui.checkbox(f"Arată doar extragerile cu 4+ pe aceeași variantă ({len(hits)})")
+        day_filter = ui.input("Data extragerii").props("type=date stack-label clearable dense outlined")
+    ui.label("Verdele subliniază numerele extrase aflate în pool și potrivirile de pe varianta afișată. "
+             "Câștigul brut include toate variantele premiate în simularea extragerii.").classes("text-caption")
 
     def page_indices(page):
         start = len(indices) - (page - 1) * page_size
@@ -200,18 +202,26 @@ def _draw_table(draws, inverse, joker, *, game=None, expansion=None):
         return output
 
     table = ui.table(columns=columns, rows=rows(1), row_key="id", pagination={"rowsPerPage": 0})
-    table.props("dense flat hide-bottom").classes("w-full max-w-full lr-wf-history")
+    table.props('dense flat hide-bottom aria-label="Istoricul biletelor LR validate"').classes(
+        "w-full min-w-0 max-w-full lr-wf-history lr-range-table"
+    )
+    table.add_slot("body-cell", """
+        <q-td :props="props" :data-field="props.col.name">
+          <span class="lt-sm lr-range-cell-label">{{ props.col.label }}</span>
+          <span>{{ props.value }}</span>
+        </q-td>""")
     for field in ("numbers", "pool", "witness", *(("joker_drawn", "jokers") if joker else ())):
         table.add_slot(f"body-cell-{field}", _ball_slot(field))
     table.add_slot("body-cell-prize", """
         <q-td :props="props" data-field="prize" style="white-space:normal;min-width:10rem;max-width:23rem">
-          <div :title="props.row.prize === '0,00 lei' ? props.row.prize_detail : null">{{ props.row.prize }}</div>
+          <span class="lt-sm lr-range-cell-label">{{ props.col.label }}</span>
+          <div><div :title="props.row.prize === '0,00 lei' ? props.row.prize_detail : null">{{ props.row.prize }}</div>
           <details v-if="props.row.prize_source || (props.row.prize_detail && props.row.prize !== '0,00 lei')">
             <summary class="cursor-pointer">Detalii</summary>
             <div class="text-caption">{{ props.row.prize_detail }}</div>
             <a v-if="props.row.prize_source" :href="props.row.prize_source"
                target="_blank" rel="noopener noreferrer">Sursa oficială</a>
-          </details>
+          </details></div>
         </q-td>""")
 
     def change_page(event):
@@ -222,17 +232,20 @@ def _draw_table(draws, inverse, joker, *, game=None, expansion=None):
         'max-pages=6 aria-label="Pagina extragerilor validate"'
     )
     pager.set_visibility(pages > 1)
-    table.props('no-data-label="Nicio extragere cu 4+ pe aceeași variantă."')
+    table.props('no-data-label="Nicio extragere pentru filtrele alese."')
 
-    def change_filter(event):
+    def change_filter():
         nonlocal indices
-        indices = hits if event.value else all_indices
+        eligible = hits if only_hits.value else all_indices
+        day = day_filter.value
+        indices = [i for i in eligible if str(draws[i].get("date"))[:10] == day] if day else eligible
         pager.max = max(1, (len(indices) + page_size - 1) // page_size)
         pager.set_value(1)
         pager.set_visibility(pager.max > 1)
         table.rows = rows(1)
 
     only_hits.on_value_change(change_filter)
+    day_filter.on_value_change(change_filter)
     if lookup is None:
         return
     finalize(table, lookup.close)
@@ -262,7 +275,7 @@ def _draw_table(draws, inverse, joker, *, game=None, expansion=None):
     ui.timer(.35, refresh_details)
 
 
-def _game_result(entry):
+def _game_result(entry, *, comparison=None):
     settings = entry["settings"]
     result = entry.get("result") or {}
     bounds = report_restricted_range(settings, result)
@@ -371,12 +384,25 @@ def _game_result(entry):
                     )
                     fallback = " · metodă de rezervă" if decision.get("fallback") else ""
                     ui.label(f"{title} · {names}{fallback}").classes("text-caption")
+        if comparison:
+            old, new = comparison["previous"], comparison["current"]
+
+            def layout_text(layout):
+                codes = " + ".join(str(code) for ticket in layout["codes"] for code in ticket)
+                return f"cod {codes} ({lei_text(layout['price_bani'] / 100)})"
+
+            ui.label(f"Comparație cu validarea precedentă · {comparison['evaluated']} extrageri").classes(
+                "text-subtitle2 text-weight-bold")
+            ui.label(f"4+ pe aceeași variantă · {comparison['current_only']} doar cu {layout_text(new)} · "
+                     f"{comparison['previous_only']} doar cu {layout_text(old)} · "
+                     f"{comparison['both']} cu ambele configurații.").classes("text-body2")
         if draws := result.get("draws"):
             with ui.expansion(f"Extrageri și bilete verificate · {lr_layout_label(settings, result)}").classes("w-full min-w-0") as details:
                 _draw_table(draws, result["inverse"], bool(lot.bench_key_urna2), game=entry["game"], expansion=details)
 
 
-def lr_walk_forward_panel(scope_text, start=None, *, depth_control=None, on_replay_change=None):
+def lr_walk_forward_panel(scope_text, start=None, *, depth_control=None, on_replay_change=None,
+                          initial_replay_policy="fixed", fixed_share_active=None):
     """Display validation started by the LR recommendation workflow."""
     with ui.card().classes("w-full min-w-0 gap-2").props('id="lr-walk-forward" tabindex="-1"') as panel:
         ui.label("Validare walk-forward pentru selecția LR").classes("text-h6 text-weight-bold")
@@ -384,10 +410,14 @@ def lr_walk_forward_panel(scope_text, start=None, *, depth_control=None, on_repl
         with ui.row().classes("w-full items-center gap-2"):
             if depth_control is not None:
                 depth_control()
+            replay_selector = fixed_share_note = None
             if on_replay_change is not None:
-                ui.select({"fixed": "Metoda fixată înainte de test", "daily": "Refă selecția la fiecare zi"},
-                          value="fixed", label="Protocol de validare",
-                          on_change=lambda e: on_replay_change(e.value)).classes("min-w-60")
+                replay_selector = ui.select({"fixed": "Metoda fixată înainte de test", "daily": "Refă selecția la fiecare zi"},
+                          value=initial_replay_policy, label="Protocol de validare",
+                          on_change=lambda e: on_replay_change(e.value)).classes("min-w-60").tooltip(
+                              "Cu Fixed Share, selecția se reface înaintea fiecărei zile.")
+                if fixed_share_active is not None:
+                    fixed_share_note = ui.label("Protocol de validare · selecție zilnică prin Fixed Share").classes("text-body2")
             cancel = ui.button("Anulează validarea", on_click=cancel_lr_walk_forward).props("outline no-caps")
         status = ui.label().classes("text-body2").props('role="status" aria-live="polite"')
         results = ui.column().classes("w-full min-w-0 gap-2")
@@ -399,6 +429,10 @@ def lr_walk_forward_panel(scope_text, start=None, *, depth_control=None, on_repl
         if panel.is_deleted:
             return
         scope.set_text(scope_text())
+        if fixed_share_note is not None:
+            daily_required = bool(fixed_share_active())
+            replay_selector.set_visibility(not daily_required)
+            fixed_share_note.set_visibility(daily_required)
         snapshot = lr_walk_forward_snapshot(
             since=seen, include_active_entries=False, include_previous=not showed_latest,
         )
@@ -422,7 +456,7 @@ def lr_walk_forward_panel(scope_text, start=None, *, depth_control=None, on_repl
                 ui.label(f"Ultima validare walk-forward · {finished}").classes("text-subtitle1 text-weight-bold")
                 for entry in latest["entries"]:
                     try:
-                        _game_result(entry)
+                        _game_result(entry, comparison=latest.get("layout_comparisons", {}).get(entry["game"]))
                     except (KeyError, TypeError, ValueError) as exc:
                         logger.warning("Raport walk-forward LR incomplet: %s", exc)
                         ui.label("Rezultatul salvat pentru acest joc nu poate fi afișat.").classes("text-warning")

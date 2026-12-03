@@ -68,3 +68,58 @@ def test_540_saved_zones_show_the_four_numbers_on_one_paid_variant():
     assert [ball["n"] for ball in witness["witness_balls"]] == [2, 10, 16, 18, 19]
     assert [ball["n"] for ball in witness["witness_balls"] if ball["hit"]] == [2, 10, 16, 18]
     assert "25" in witness["witness"]
+
+
+def test_search_draw_date_with_duplicate_draws_and_ticket_filter():
+    rows = [
+        {"date": "2026-03-08", "ticket_hits": 4},
+        {"date": "2026-03-08", "ticket_hits": 3},
+        {"date": "2026-03-12", "ticket_hits": 4},
+    ]
+
+    async def scenario():
+        client = Client(ui.page("/test-lr-history-date"))
+        try:
+            with client, ui.column() as host:
+                panel._draw_table(rows, inverse=False, joker=False)
+                nodes = list(host.descendants())
+                table = next(x for x in nodes if isinstance(x, ui.table))
+                day = next(x for x in nodes if isinstance(x, ui.input))
+                hits = next(x for x in nodes if isinstance(x, ui.checkbox))
+                day.set_value("2026-03-08")
+                assert [r["id"] for r in table.rows] == [1, 0]
+                hits.set_value(True)
+                assert [r["id"] for r in table.rows] == [0]
+                day.set_value("2026-03-09")
+                assert table.rows == []
+                day.set_value("")
+                assert [r["id"] for r in table.rows] == [2, 0]
+        finally:
+            client.delete()
+
+    asyncio.run(scenario())
+
+
+def test_recovered_pool_distinguishes_winning_variants_from_winning_draws():
+    from ui_lr_budget import _show_recommended_pools
+
+    saved = {
+        "game": "5/40", "target_day": "2026-12-03", "paid_variants": 173, "price_bani": 86550,
+        "tickets": [[{"code": 27, "pool_size": 13, "numbers": list(range(1, 14))}]],
+        "walk_forward": {"summary": {"first_date": "2019-08-04", "last_date": "2026-11-29",
+                                     "ticket_4plus": 54, "evaluated": 750, "paid_winning_variants": 84}},
+    }
+
+    async def scenario():
+        client = Client(ui.page("/test-lr-summary-prizes"))
+        try:
+            with client, ui.column() as host:
+                _show_recommended_pools([saved], {"5/40": "Loto 5/40"})
+                labels = [x.text for x in host.descendants() if isinstance(x, ui.label)]
+                assert any("Cod 27" in t and "173 de variante" in t and "865,50 lei" in t for t in labels)
+                assert any("4+ · 54/750" in t for t in labels)
+                assert "Variante premiate în simulare · 84" in labels
+        finally:
+            client.delete()
+
+    asyncio.run(scenario())

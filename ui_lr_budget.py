@@ -172,6 +172,10 @@ def _show_recommended_pools(records, game_names):
         tickets = record["tickets"]
         price = record.get("price_bani")
         title = f"{game_names[record['game']]} · {_recommended_codes(tickets)}"
+        evidence = record.get("walk_forward") or {}
+        paid = record.get("paid_variants", evidence.get("variants"))
+        if type(paid) is int:
+            title += f" · {count(paid, 'variante', 'variantă')}"
         if price is not None:
             title += f" · {_price(price)} cu taxă"
         with ui.column().classes("w-full gap-1"):
@@ -193,12 +197,18 @@ def _show_recommended_pools(records, game_names):
                         with ui.row().classes("items-center gap-2").props('role="group" aria-label="Urna 2 pe bilet"'):
                             ui.label("Urna 2 · pe bilet").classes("text-caption")
                             ui.label(str(joker)).classes("lr-pool-ball")
-            summary = (record.get("walk_forward") or {}).get("summary") or {}
+            summary = evidence.get("summary") or {}
             if summary.get("evaluated") and "ticket_4plus" in summary:
                 period = f"{_date_label(summary['first_date'])} – {_date_label(summary['last_date'])}"
                 ui.label(f"Istoricul acestei recomandări · {period}").classes("text-caption")
                 ui.label("Extrageri cu potriviri pe aceeași variantă LR · "
-                         + _ticket_hit_counts(summary, record["game"], 4)).classes("text-body2")
+                         + _ticket_hit_counts(summary, record["game"], 4)).classes("text-body2 text-weight-bold")
+                wins = summary.get("paid_winning_variants")
+                lower, upper = summary.get("paid_winning_variants_min"), summary.get("paid_winning_variants_max")
+                if wins is None and lower is not None and upper is not None:
+                    wins = f"{lower}–{upper}"
+                if wins is not None:
+                    ui.label(f"Variante premiate în simulare · {wins}").classes("text-body2")
 
 
 def _show_ticket_numbers(plan, rows):
@@ -859,6 +869,13 @@ def lr_budget_panel(
                 width: 100%; height: auto; padding: .2rem .25rem; border: 0; white-space: normal;
             }
             .lr-range-table .lr-range-cell-label { opacity: .78; }
+            .lr-wf-history .q-table tbody td {
+                display: grid; grid-template-columns: minmax(0, 40%) minmax(0, 1fr);
+                min-width: 0 !important; max-width: none !important;
+                overflow-wrap: anywhere;
+            }
+            .lr-wf-history .q-table td[data-field="date"] { font-weight: 700; }
+            .lr-wf-history .q-table td span:last-child { text-align: left; }
             .lr-range-table td span:last-child { text-align: right; }
             .lr-ticket-table .q-table td.lr-ticket-numbers { display: block; }
             .lr-ticket-table td.lr-ticket-numbers span { display: block; text-align: left; }

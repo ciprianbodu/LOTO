@@ -18,6 +18,8 @@ from nicegui import run
 from covering.lr_budget import CERTIFIED_PORTFOLIO_MODE
 from covering.lr_pool_ranking import LR_RESTRICTED_RANGE
 from loto_enterprise.core.lr_played_portfolio import ticket_codes
+from loto_enterprise.core.lr_validation_cache import ValidationReuse
+from loto_enterprise.core.lr_validation_comparison import compare_validation_layouts
 from loto_enterprise.core.lotteries import require_lottery
 from runtime_paths import RUNTIME_ROOT
 from ui_shared import atomic_write_json
@@ -37,6 +39,7 @@ class _RunState:
     notice: str = ""
     revision: int = 0
     loaded: bool = False
+    saved: bool = False
 
 
 _state = _RunState()
@@ -55,6 +58,7 @@ def _restore():
             raise ValueError("format de raport necunoscut")
         datetime.fromisoformat(report["finished_at"])
         _state.latest = report
+        _state.saved = True
     except FileNotFoundError:
         pass
     except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -113,7 +117,7 @@ def lr_walk_forward_running() -> bool:
 
 def cancel_lr_walk_forward() -> bool:
     report = _state.active
-    if not lr_walk_forward_running() or report is None or report["cancelled"]:
+    if not lr_walk_forward_running() or report is None or report["cancelled"] or report.get("saving"):
         return False
     report["cancelled"] = True
     try:
@@ -177,7 +181,7 @@ def _validated_games(finished):
                 continue
         validated[game] = {
             "game": game, "source": entry["source"], "settings": settings, "scheme_code": result["scheme_code"],
-            "history_hash": result["history_hash"], "finished_at": finished["finished_at"], "summary": summary,
+            "history_hash": result["history_hash"], "finished_at": entry.get("validated_at", finished["finished_at"]), "summary": summary,
             "price_bani": result.get("price_bani"), "variants": result.get("variants"),
             **({"ticket_codes": codes} if codes is not None else {}),
         }
@@ -186,6 +190,12 @@ def _validated_games(finished):
 
 async def _run_games(jobs, report, cancel_path):
     loop = asyncio.get_running_loop()
+    previous_report = _state.latest if _state.saved else None
+    previous_games = {
+        e["game"]: e for e in (previous_report or {}).get("entries", [])
+        if isinstance(e, dict) and isinstance(e.get("game"), str) and e.get("reuse_receipt")
+    }
+    reused = []
     try:
         for index, (entry, history) in enumerate(jobs, start=1):
             if report["cancelled"]:
@@ -206,13 +216,23 @@ async def _run_games(jobs, report, cancel_path):
                     from loto_enterprise.core.lr_walk_forward import validate_lr_walk_forward
 
                     options = {k: v for k, v in entry["settings"].items() if k != "restricted_range"}
+                    previous = previous_games.get(entry["game"])
+                    if previous and previous.get("source") != entry["source"]:
+                        previous = None
+                    cache = ValidationReuse(entry["settings"], previous)
                     result = await run.io_bound(
                         validate_lr_walk_forward, entry["game"], history, **options,
-                        cancel_path=cancel_path, progress_cb=progress_cb,
+                        cancel_path=cancel_path, progress_cb=progress_cb, report_cache=cache,
                     )
                     if not isinstance(result, dict):
                         raise ValueError("Validarea nu a returnat un rezultat.")
                     outcome["result"] = result
+                    if cache.reused:
+                        outcome["reuse_receipt"] = previous["reuse_receipt"]
+                        outcome["validated_at"] = previous.get("validated_at", previous_report["finished_at"])
+                        reused.append(entry["game"])
+                    elif receipt := await asyncio.to_thread(cache.receipt, result):
+                        outcome["reuse_receipt"] = receipt
                 except (CancelledError, asyncio.CancelledError):
                     if report["cancelled"]:
                         break
@@ -229,9 +249,20 @@ async def _run_games(jobs, report, cancel_path):
         if report["cancelled"]:
             _state.notice = "Validarea walk-forward LR a fost anulată."
             return {}
+        if reused:
+            _state.notice = "Validare walk-forward reutilizată pentru " + ", ".join(reused) + "."
+            if len(reused) == len(jobs) == len(previous_report["entries"]) and reused == list(previous_games):
+                return _validated_games(previous_report)
         finished = {key: report[key] for key in ("schema", "entries", "total", "started_at")}
         finished["finished_at"] = datetime.now(_BUCHAREST).isoformat(timespec="seconds")
+        comparisons = await asyncio.to_thread(compare_validation_layouts, previous_report, finished)
+        if report["cancelled"]:
+            _state.notice = "Validarea walk-forward LR a fost anulată."
+            return {}
+        if comparisons:
+            finished["layout_comparisons"] = comparisons
         _state.latest = finished
+        _state.saved = False
         report["saving"] = True
         _state.revision += 1
         try:
@@ -243,6 +274,7 @@ async def _run_games(jobs, report, cancel_path):
         if report["cancelled"]:
             _state.notice = "Validarea walk-forward LR a fost anulată."
             return {}
+        _state.saved = True
         return _validated_games(finished)
     finally:
         try:

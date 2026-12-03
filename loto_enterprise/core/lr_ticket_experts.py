@@ -79,25 +79,30 @@ class FixedShareTicketExperts:
         mixed = self.share / len(self.experts)
         self.weights = tuple((1 - self.share) * weight / normalizer + mixed for weight in updated)
 
-    def observe(self, day, plans, draws):
-        """Grade final tickets on one completed day and advance the checkpoint."""
+    def _grades(self, day, plans, draws):
         from loto_enterprise.core.lr_played_portfolio import expand_plan, grade_draw
 
-        day = date.fromisoformat(str(day)).isoformat()
-        if self.last_day is not None and day <= self.last_day:
-            raise ValueError("A Fixed Share day must follow the previous completed day.")
         if plans.keys() != set(self.experts):
             raise ValueError("Every expert must supply exactly one final portfolio.")
+        if len({(p["game"], p.get("budget_bani"), p.get("budget_mode")) for p in plans.values()}) != 1:
+            raise ValueError("Experts must forecast the same game, amount and budget policy.")
+        layouts = [expand_plan(plans[name]) for name in self.experts]
+        return [[grade_draw(layout, numbers, joker, draw_date=day) for layout in layouts]
+                for numbers, joker in draws]
+
+    def observe(self, day, plans, draws):
+        """Grade final tickets on one completed day and advance the checkpoint."""
+        day = date.fromisoformat(str(day)).isoformat()
         outcomes = [(tuple(numbers), joker) for numbers, joker in draws]
+        return self._observe_grades(day, outcomes, self._grades(day, plans, outcomes))
+
+    def _observe_grades(self, day, outcomes, grades):
+        if self.last_day is not None and day <= self.last_day:
+            raise ValueError("A Fixed Share day must follow the previous completed day.")
         if not outcomes:
             raise ValueError("A completed day must contain at least one draw.")
         chosen = self.choose()
         incoming = dict(zip(self.experts, self.weights, strict=True))
-        if len({(p["game"], p.get("budget_bani"), p.get("budget_mode")) for p in plans.values()}) != 1:
-            raise ValueError("Experts must forecast the same game, amount and budget policy.")
-        layouts = [expand_plan(plans[name]) for name in self.experts]
-        grades = [[grade_draw(layout, numbers, joker, draw_date=day) for layout in layouts]
-                  for numbers, joker in outcomes]
         criteria = [[score[self.objective] for score in group] for group in grades]
         # For a fair update all experts use the same complete observations.
         usable = [row for row in criteria if all(win is not None for win in row)]
@@ -170,11 +175,11 @@ class _TunedTicketExperts:
     def selected(self):
         return self.models[min(range(len(self.models)), key=self.losses.__getitem__)]
 
-    def observe(self, day, plans, outcomes):
+    def observe(self, day, grades, outcomes):
         choices = [model.choose() for model in self.models]
         baseline = self.models[0]
-        # Grade once; every policy observes the same underlying expert portfolios.
-        record = baseline.observe(day, plans, outcomes)
+        # Every policy observes the same grades; the chosen expert still depends on its own weights.
+        record = baseline._observe_grades(day, outcomes, grades)
         losses = [record["losses"][name] for name in baseline.experts]
         if record["evaluated"]:
             if self.evaluated_days >= TUNING_WARMUP_DAYS:
@@ -301,16 +306,29 @@ def _candidate_plans(lot, recipe, scheme, scores, bonus_score, eligible, joker_s
     return candidates
 
 
+def _completed_prefixes(dates, matrix, bonus, spans):
+    """Fingerprint each complete historical day, including prior dates, ordered balls and Joker."""
+    records = np.column_stack((dates.astype("datetime64[D]").astype(np.int32), matrix, bonus))
+    digest = sha256()
+    previous = 0
+    for _, end in spans:
+        digest.update(records[previous:end])
+        yield digest.digest()
+        previous = end
+
+
 def online_ticket_forecast(
     lot, plan, scheme, frame_before_day, *, inverse, number_range, lookback,
-    joker_size, objective, cancelled=None, recipe=None,
+    joker_size, objective, cancelled=None, recipe=None, replay_grades=None,
 ):
     """Replay portfolio losses on prior days, then build the actually selected plan.
 
     Both the live recommendation and walk-forward call this exact function.
     All experts share one independent frequency ranking for Joker's second urn.
     In inverse mode all experts exclude the direct Fixed Share winner's pools
-    from the same prefix, including its actual Urn 2 ranking.
+    from the same prefix, including its actual Urn 2 ranking. Walk-forward can
+    pass its own bounded OrderedDict of completed-day grades between prefixes.
+    Each forecast starts its rolling weight updates from the original prior.
     """
     from covering.lr_pool_ranking import LR_MAX_CONSECUTIVE_RUN, lr_pool_capacity
     from covering.lr_refinement_status import merge_refinements, refinement_complete
@@ -350,6 +368,8 @@ def online_ticket_forecast(
             )
     if recipe is None or not recipe.matches(plan, width, joker_size):
         recipe = positional_recipe(plan, width, joker_size)
+    if not recipe.complete:
+        replay_grades = None
     semantics = lr_semantics(lot, scheme, 4, layout=plan)
     context = fixed_share_context({
         "plan": plan, "scheme": scheme.code, "range": number_range, "lookback": lookback,
@@ -426,26 +446,55 @@ def online_ticket_forecast(
         direct = _TunedTicketExperts(DEFAULT_EXPERTS, objective, context)
         selected = _TunedTicketExperts(DEFAULT_EXPERTS, objective, context) if inverse else direct
 
-    for step, (origin, end) in enumerate(spans[completed:], start=completed + 1):
+    def grade_day(origin, outcomes, direct_choice):
+        scores, bonus_score = candidates(origin)
+        if bonus_score is None:
+            return None, None, recipe.portfolio_refinement
+        active = _candidate_plans(lot, recipe, scheme, scores, bonus_score, eligible, joker_size, width=width)
+        day = dates[origin]
+        direct_grades = direct.selected._grades(day, active, outcomes)
+        refinement = merge_refinements(*active.values())
+        inverse_grades = None
+        if inverse:
+            reference = active[direct_choice]["forecast"]
+            if lr_pool_capacity(eligible.difference(reference["pool"])) >= width:
+                inverses = _candidate_plans(lot, recipe, scheme, scores, bonus_score, eligible, joker_size,
+                                            reference, width=width)
+                refinement = merge_refinements({"portfolio_refinement": refinement}, *inverses.values())
+                inverse_grades = selected.selected._grades(day, inverses, outcomes)
+        return direct_grades, inverse_grades, refinement
+
+    pending = spans[completed:]
+    prefixes = _completed_prefixes(date_values, matrix, bonus, pending) if replay_grades is not None else None
+    for step, (origin, end) in enumerate(pending, start=completed + 1):
         if cancelled is not None:
             cancelled()
         outcomes = [(list(map(int, matrix[row])), int(bonus[row]) if bonus[row] else None)
                     for row in range(origin, end)]
-        scores, bonus_score = candidates(origin)
+        direct_choice = direct.selected.choose() if inverse else None
+        # The direct expert can change with the rolling training window; an inverse
+        # portfolio can reuse grades only for that very expert's excluded pools.
+        grade_key = (context, next(prefixes), direct_choice) if prefixes is not None else None
+        saved = replay_grades.get(grade_key) if replay_grades is not None else None
+        if saved is None:
+            saved = grade_day(origin, outcomes, direct_choice)
+            if (replay_grades is not None and saved[0] is not None
+                    and refinement_complete({"portfolio_refinement": saved[2]})):
+                replay_grades[grade_key] = saved
+                if len(replay_grades) > 2 * TRAINING_DAYS:
+                    replay_grades.popitem(last=False)
+        else:
+            replay_grades.move_to_end(grade_key)
+        direct_grades, inverse_grades, day_refinement = saved
+        evidence["portfolio_refinement"] = merge_refinements(evidence, {"portfolio_refinement": day_refinement})
         counted = 0
-        if bonus_score is not None:
-            active = _candidate_plans(lot, recipe, scheme, scores, bonus_score, eligible, joker_size, width=width)
-            evidence["portfolio_refinement"] = merge_refinements(evidence, *active.values())
+        if direct_grades is not None:
+            direct_count = direct.observe(dates[origin], direct_grades, outcomes)
             if inverse:
-                reference = active[direct.selected.choose()]["forecast"]
-                if lr_pool_capacity(eligible.difference(reference["pool"])) >= width:
-                    inverses = _candidate_plans(lot, recipe, scheme, scores, bonus_score,
-                                                eligible, joker_size, reference, width=width)
-                    evidence["portfolio_refinement"] = merge_refinements(evidence, *inverses.values())
-                    counted = selected.observe(dates[origin], inverses, outcomes)
-                direct.observe(dates[origin], active, outcomes)
+                if inverse_grades is not None:
+                    counted = selected.observe(dates[origin], inverse_grades, outcomes)
             else:
-                counted = selected.observe(dates[origin], active, outcomes)
+                counted = direct_count
         observed += counted
         skipped += not counted
         if refinement_complete(evidence) and (step % TUNING_WARMUP_DAYS == 0 or step == len(spans)):

@@ -154,3 +154,37 @@ def test_recommendation_uses_same_uploaded_draws_as_rebench_after_job_recovery(m
         app._align_budget_sources(histories, generated)
         assert histories["6/49"][1] is frame
         assert ("6/49" in generated) is reusable
+
+
+@pytest.mark.parametrize("preferred", ["fixed", "daily"])
+def test_manual_fixed_share_displays_its_required_daily_validation(monkeypatch, preferred):
+    from nicegui import Client, ui
+    import ui_lr_walk_forward as panel
+
+    timers, changes = [], []
+    selected = {"fixed_share": False}
+    monkeypatch.setattr(panel.ui, "timer", lambda _, callback: timers.append(callback))
+    monkeypatch.setattr(panel, "lr_walk_forward_snapshot", lambda **kwargs: None)
+
+    async def scenario():
+        client = Client(ui.page("/test-fixed-share-validation-policy"))
+        try:
+            with client:
+                card = panel.lr_walk_forward_panel(
+                    lambda: "5/40", on_replay_change=changes.append, initial_replay_policy=preferred,
+                    fixed_share_active=lambda: selected["fixed_share"],
+                )
+                selector = next(n for n in card.descendants() if isinstance(n, ui.select))
+                daily = next(n for n in card.descendants() if isinstance(n, ui.label) and "zilnică prin Fixed Share" in n.text)
+                assert selector.visible and selector.value == preferred and not daily.visible
+                selected["fixed_share"] = True
+                timers[0]()
+                assert daily.visible and not selector.visible
+                selected["fixed_share"] = False
+                timers[0]()
+                assert selector.visible and selector.value == preferred and not daily.visible
+                assert not changes
+        finally:
+            client.delete()
+
+    asyncio.run(scenario())

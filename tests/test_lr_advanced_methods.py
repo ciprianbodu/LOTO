@@ -316,3 +316,62 @@ def test_fixed_share_retries_after_provisional_training(monkeypatch, tmp_path):
     assert list(tmp_path.rglob("*.pkl"))
     assert forecast() == recovered
     assert calls == 2 * first_calls
+
+@pytest.mark.parametrize(("game", "inverse"), [("5/40", False), ("joker", True)])
+def test_fixed_share_reuses_only_verified_completed_days_in_replay(game, inverse, tmp_path, monkeypatch):
+    from collections import OrderedDict
+    import pandas as pd
+    import runtime_paths
+    from covering.lr_budget import SINGLE_SCHEME_MODE, official_layout_options
+    from loto_enterprise.core import lr_ticket_experts as experts
+    from loto_enterprise.core.lr_budget_forecast import budget_plan_scheme
+    from loto_enterprise.core.lotteries import require_lottery
+
+    lot = require_lottery(game, "RO")
+    rng = np.random.default_rng(413)
+    frame = pd.DataFrame([rng.choice(np.arange(1, lot.max_n + 1), lot.draw_n, replace=False)
+                          for _ in range(25)], columns=[f"n{i}" for i in range(1, lot.draw_n + 1)])
+    dates = list(pd.date_range("2025-01-01", periods=25))
+    dates[13] = dates[12]  # Two official draws sharing the same pre-day prefix.
+    frame["date"] = dates
+    if lot.geo.second:
+        frame["joker"] = rng.integers(1, lot.geo.second.max_n + 1, len(frame))
+    plan, = recommend_games(100, FOUR_PLUS, game, **official_layout_options(SINGLE_SCHEME_MODE))
+    scheme = budget_plan_scheme(plan)
+    monkeypatch.setattr(experts, "TRAINING_DAYS", 8)
+    steps = []
+    original = experts._candidate_plans
+
+    def counted(*args, **kwargs):
+        steps.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(experts, "_candidate_plans", counted)
+    cache = OrderedDict()
+
+    def forecast(prefix, reuse, storage):
+        experts._FORECAST_CACHE.clear()
+        monkeypatch.setattr(runtime_paths, "WF_CACHE_DIR", tmp_path / storage)
+        return experts.online_ticket_forecast(lot, plan, scheme, prefix, inverse=inverse,
+            number_range=None, lookback=100, joker_size=2, objective=FOUR_PLUS, replay_grades=reuse)
+
+    forecast(frame.iloc[:18], cache, "first")
+    steps.clear()
+    reused = forecast(frame.iloc[:19], cache, "second")
+    reused_steps = len(steps)
+    steps.clear()
+    assert forecast(frame.iloc[:19], None, "control") == reused
+    assert 0 < reused_steps < len(steps)
+
+    corrected = frame.iloc[:19].copy()
+    if lot.geo.second:
+        corrected.loc[12, "joker"] = 1 + corrected.loc[12, "joker"] % lot.geo.second.max_n
+    else:
+        # Keep the same set but change which ball was sixth in the first draw of that day.
+        corrected.loc[12, ["n5", "n6"]] = corrected.loc[12, ["n6", "n5"]].to_numpy()
+    keys = set(cache)
+    changed = forecast(corrected, cache, "corrected")
+    assert set(cache) - keys
+    assert changed == forecast(corrected, None, "corrected-control")
+    assert changed["forecast"]["history_hash"] != reused["forecast"]["history_hash"]
+    assert len(cache) <= 2 * experts.TRAINING_DAYS

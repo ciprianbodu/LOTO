@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from functools import lru_cache
 from pathlib import Path
 
@@ -136,6 +136,7 @@ def _replay(data, date_labels, game, code, template, lookback, dynamic, inverse,
         if lr_pool_capacity(base) < scheme.n or len(base) < scheme.n * (2 if inverse else 1):
             continue
         wanted = [*origins, len(matrix)]
+        replay_grades = OrderedDict() if policy == ONLINE_TICKET_EXPERTS else None
         if policy != ONLINE_TICKET_EXPERTS:
             forecasts = replay_budget_portfolios(
                 layout, lot, scheme, matrix, frame, wanted, inverse=inverse, dynamic=dynamic,
@@ -147,6 +148,7 @@ def _replay(data, date_labels, game, code, template, lookback, dynamic, inverse,
                     played = online_ticket_forecast(
                         lot, layout, scheme, frame.iloc[:origin], inverse=inverse, number_range=limits,
                         lookback=lookback, joker_size=joker_size, objective=objective, recipe=recipe,
+                        replay_grades=replay_grades,
                     )
                 except ValueError:
                     continue
