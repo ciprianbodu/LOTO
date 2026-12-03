@@ -46,6 +46,7 @@ def method_cache_semantics(name) -> str:
     revisions = {
         "hedge_experts_mixture": "|hedge-center1",
         "bayes_runlength_shrink": "|bayes-runlength-v1",
+        "shape_transition_shrink": "|shape-transition-v1",
         "temporal_stacked_calibration": "|temporal-stack-v1",
     }
     return revisions.get(name, "")

@@ -16,8 +16,9 @@ from loto_enterprise.core.lotteries import RO, lottery_by_bench_key, normalize_c
 
 logger = logging.getLogger(__name__)
 
-CATALOG_VERSION = "compact-v3"
-EVALUATION_METHODS = ("bayes_runlength_shrink", "temporal_stacked_calibration")
+CATALOG_VERSION = "compact-v4"
+SHAPE_TRANSITION = "shape_transition_shrink"
+EVALUATION_METHODS = ("bayes_runlength_shrink", "temporal_stacked_calibration", SHAPE_TRANSITION)
 _ROMANIAN_METHODS = frozenset(("markov_lag2", *EVALUATION_METHODS))
 
 
@@ -139,6 +140,16 @@ def _load_extra_methods() -> None:
             "Probabilități de includere calibrate pe predicții din zile anterioare.",
         ),
     })
+    try:
+        from .methods_shape import score_shape_transition_shrink
+    except Exception as exc:
+        METHOD_LOAD_ERRORS["methods_shape"] = f"{type(exc).__name__}: {exc}"
+        logger.exception("Nu s-a putut încărca modulul de scorare methods_shape.")
+        return
+    METHODS[SHAPE_TRANSITION] = (
+        score_shape_transition_shrink, "transition", True,
+        "Tranziții între profilurile extragerilor din zile complete, cu regularizare.",
+    )
 
 
 _load_extra_methods()
@@ -176,7 +187,7 @@ def require_complete_catalog(*, country: str = RO) -> None:
     required = BASELINES.keys() | (_ROMANIAN_METHODS if romanian else set())
     errors = {
         module: error for module, error in METHOD_LOAD_ERRORS.items()
-        if romanian or module not in ("methods_markov", "methods_online")
+        if romanian or module not in ("methods_markov", "methods_online", "methods_shape")
     }
     if not errors and required <= METHODS.keys() and sum(
         name.startswith("compact_") for name in METHODS

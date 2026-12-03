@@ -18,7 +18,7 @@ import pandas as pd
 from covering.lr_budget import FOUR_PLUS, recommend_games
 from covering.lr_pool_budget import restrict_to_pool
 from covering.lr_pool_ranking import rank_lr_pool
-from loto_enterprise.benchmark.methods import EVALUATION_METHODS, call_method
+from loto_enterprise.benchmark.methods import call_method
 from loto_enterprise.benchmark.methods_online import HAZARD, PRIOR_DRAWS, RUN_LIMIT, RunLengthPosterior, calibration_losses
 from loto_enterprise.core.draw_validation import valid_draw_matrix
 from loto_enterprise.core.history import chronological_history, history_dates, training_cutoffs
@@ -31,6 +31,8 @@ from loto_enterprise.core.wf_sig import method_cache_semantics
 from scripts.analysis.legacy_methods_2026_11_20 import call_method as archived_call
 
 
+# Keep the original experiment reproducible when the live catalog grows.
+EVALUATION_METHODS = ("bayes_runlength_shrink", "temporal_stacked_calibration")
 ARCHIVED = ("bayes_dirichlet_forget", "ridge_pooled_feats", "hedge_experts_mixture")
 CONTENDERS = (*DEFAULT_EXPERTS, *ARCHIVED, "random")
 NUMERIC_PAIRS = (("bayes_runlength_shrink", "bayes_dirichlet_forget"),

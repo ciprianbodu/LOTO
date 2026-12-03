@@ -15,7 +15,7 @@ from covering.lr_budget import FOUR_PLUS, recommend_games
 from covering.lr_pool_budget import restrict_to_pool
 from covering.lr_pool_ranking import rank_lr_pool
 from loto_enterprise.benchmark.lr_budget_scoring import LIVE_BUDGET_REFERENCE
-from loto_enterprise.benchmark.methods import EVALUATION_METHODS, call_method
+from loto_enterprise.benchmark.methods import call_method
 from loto_enterprise.core.draw_validation import valid_draw_matrix
 from loto_enterprise.core.history import training_cutoffs
 from loto_enterprise.core.lotteries import require_lottery
@@ -31,6 +31,8 @@ GAMES = ("6/49", "5/40", "joker")
 DEFAULT_FIRST = "2026-09-13"
 DEFAULT_LAST = "2026-10-29"
 JOKER_SIZE = 5
+# Keep the original experiment reproducible when the live catalog grows.
+EVALUATION_METHODS = ("bayes_runlength_shrink", "temporal_stacked_calibration")
 POLICIES = ("frozen_rebench", "dynamic_catalog", *EVALUATION_METHODS, ONLINE_TICKET_EXPERTS)
 
 

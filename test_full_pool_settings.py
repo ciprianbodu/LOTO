@@ -396,12 +396,14 @@ def test_small_pool_result_cache_keys_keep_task_signature_and_scope_by_catalog(
         "game_label": game, "pool_size": pool, "guarantee": 4, "max_variants": 50,
     }]}]}
     key = worker._pipeline_cache_key("fixed-history", config)
-    assert key == f"v23:fixed-history:wheel=auto:catalog=compact-v3:{expected}"
+    catalog = methods.catalog_version_for_game("loto_6_49")
+    assert key == f"v23:fixed-history:wheel=auto:catalog={catalog}:{expected}"
     monkeypatch.setattr(methods, "CATALOG_VERSION", "compact-v2")
-    assert worker._pipeline_cache_key("fixed-history", config) == key.replace("compact-v3", "compact-v2")
+    assert worker._pipeline_cache_key("fixed-history", config) == key.replace(catalog, "compact-v2")
 
 
 def test_large_pool_result_cache_has_its_own_namespace(tmp_path, monkeypatch):
+    from loto_enterprise.benchmark import methods
     from loto_enterprise.core import walk_forward_adapter as wf
 
     monkeypatch.setattr(worker, "PROJECT_ROOT", tmp_path)
@@ -411,7 +413,8 @@ def test_large_pool_result_cache_has_its_own_namespace(tmp_path, monkeypatch):
         "game_label": "6/49", "pool_size": 49, "guarantee": 4, "max_variants": 50,
     }]}]}
     key = worker._pipeline_cache_key("fixed-history", config)
-    namespace = "v23:fixed-history:wheel=auto:catalog=compact-v3"
+    catalog = methods.catalog_version_for_game("loto_6_49")
+    namespace = f"v23:fixed-history:wheel=auto:catalog={catalog}"
     expected = "e80ea7ae3d3a93d1b94aecc63156d7cdc03cffecf27c1901b98e98884e81c6de"
     assert key == f"{namespace}:{expected}:lp2"
 

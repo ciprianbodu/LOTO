@@ -23,6 +23,7 @@ from covering.lr_budget import CERTIFIED_PORTFOLIO_MODE, SINGLE_SCHEME_MODE, off
 from covering.lr_selection import resolve_lr_scheme
 from loto_enterprise.benchmark.lr_hypotheses import benchmark_lr_hypotheses
 from loto_enterprise.benchmark.lr_provenance import lr_semantics
+from loto_enterprise.benchmark.methods import SHAPE_TRANSITION
 from loto_enterprise.core.lotteries import require_lottery
 from loto_enterprise.core.lr_range_analysis import compare_budget_ranges
 from process_lock import file_lock
@@ -726,6 +727,38 @@ def _decimal(value, places):
     return f"{value:.{places}f}".replace(".", ",") if value is not None else "—"
 
 
+def _method_label(name):
+    if name == SHAPE_TRANSITION:
+        return "Tranziții între profiluri (în evaluare)"
+    return name
+
+
+def _portfolio_comparison(selection):
+    """Show the actual measurements for the recipes, including research candidates."""
+    objective = selection["objective"]
+    columns = [
+        {"name": "main", "label": "Metodă principală", "field": "main", "align": "left"},
+    ]
+    if any(row.get("joker") for row in selection["candidates"]):
+        columns.append({"name": "joker", "label": "Metodă Joker", "field": "joker", "align": "left"})
+    columns.extend([
+        {"name": "hits", "label": "4+ pe variantă" if objective == "hit4" else "Orice premiu",
+         "field": "hits", "sortable": True},
+        {"name": "evaluated", "label": "Extrageri evaluate", "field": "evaluated"},
+    ])
+    rows = []
+    for index, row in enumerate(selection["candidates"]):
+        evaluated = row.get("objective_evaluated", row.get("n_eval") if objective == "hit4" else None)
+        rows.append({
+            "key": index, "main": _method_label(row["main"]), "joker": _method_label(row.get("joker")),
+            "hits": row.get(objective, 0) if evaluated else None, "evaluated": evaluated,
+        })
+    with ui.expansion("Compară metodele pe variantele biletului").classes("w-full"):
+        ui.table(columns=columns, rows=rows, row_key="key", pagination=10).props(
+            'dense flat wrap-cells aria-label="Comparație pe variantele biletului"'
+        ).classes("w-full min-w-0")
+
+
 def _urn_report(urn):
     with ui.column().classes("w-full min-w-0 gap-1"):
         ui.label(urn["name"]).classes("text-subtitle2 text-weight-bold")
@@ -750,7 +783,7 @@ def _urn_report(urn):
             ]
             rates = [
                 {
-                    "method": row["method"], "evaluated": row["evaluated"],
+                    "method": _method_label(row["method"]), "evaluated": row["evaluated"],
                     "hit_rate": _decimal(100 * row["hit_rate"], 2) + "%",
                     "avg_hits": _decimal(row.get("avg_hits"), 3),
                 }
@@ -843,7 +876,9 @@ def _game_report(entry, source_for=None):
                 winning = next((c for c in selection["candidates"]
                                 if [c["main"], c["joker"] or ""] == selection["ticket_choice"]), {})
                 successes = winning.get(selection["objective"], 0)
-                ui.label(f"Obiectiv atins la {successes} extrageri din {winning.get('n_eval', 0)} evaluate.").classes("text-caption")
+                evaluated = winning.get("objective_evaluated", winning.get("n_eval", 0))
+                ui.label(f"Obiectiv atins la {successes} extrageri din {evaluated} evaluate.").classes("text-caption")
+                _portfolio_comparison(selection)
         for urn in result.get("urns", ()):
             _urn_report(urn)
 

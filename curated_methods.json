@@ -1,7 +1,7 @@
 {
   "_meta": {
-    "updated": "2026-11-25",
-    "criterion": "Catalogul compact și Markov lag 2 pentru România. Modelele bayesian și de calibrare temporală intră în Re-Bench pentru evaluare."
+    "updated": "2026-12-03",
+    "criterion": "Catalogul compact și Markov lag 2 pentru România. Modelele de regim bayesian, calibrare temporală și tranziții între profiluri intră în Re-Bench pentru evaluare."
   },
   "active": [
     "random",
@@ -11,7 +11,8 @@
     "compact_renewal_hazard",
     "markov_lag2",
     "bayes_runlength_shrink",
-    "temporal_stacked_calibration"
+    "temporal_stacked_calibration",
+    "shape_transition_shrink"
   ],
   "per_game": {}
 }
