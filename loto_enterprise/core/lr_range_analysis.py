@@ -131,9 +131,10 @@ def _replay(data, date_labels, game, code, template, lookback, dynamic, inverse,
 
     objective = layout["objective"]
     outcome = "any_prize" if objective == ANY_PRIZE else "hit4"
+    width = scoring_width(layout)
     for index, limits in enumerate(RANGES):
         base = _eligible(lot.max_n, limits)
-        if lr_pool_capacity(base) < scheme.n or len(base) < scheme.n * (2 if inverse else 1):
+        if lr_pool_capacity(base) < width or len(base) < width * (2 if inverse else 1):
             continue
         wanted = [*origins, len(matrix)]
         replay_grades = OrderedDict() if policy == ONLINE_TICKET_EXPERTS else None

@@ -1,8 +1,8 @@
 """Bounded-memory covering for pools beyond the local design catalogue.
 
 Construction does not enumerate C(v, pick) tickets or allocate 2**v subsets.
-The optional final certification is bounded to pool 20, where the existing
-exact-profile evaluator uses at most 2**20 states. Every construction ticket
+The optional final certification covers pools 20..25 via exact bounded-draw-size
+subset counts (at most C(25, 6) = 177,100 subsets). Every construction ticket
 covers a previously uncovered target; an uncapped construction therefore
 terminates with a verified classical cover, without claiming minimum size.
 """
@@ -37,6 +37,8 @@ _REFINE_MAX_PASSES = 24
 _REFINE_CANDIDATES = 48
 _REFINE_MAX_EVALS = 400_000
 MAX_CERTIFIED_DRAW = 6
+MAX_CERTIFIED_LARGE_POOL = 25
+MAX_CERTIFIED_UNCAPPED_TICKETS = 1024
 
 
 def validate_large_pool_request(v, pick, guarantee, max_variants=0, condition=None):
@@ -301,41 +303,74 @@ def _refine_capped_cover_exact(v, pick, guarantee, cap, tickets):
     return tuple(sel)
 
 
+def _bounded_hit_profile(v: int, tickets, max_size: int = MAX_CERTIFIED_DRAW):
+    """Exact counts[size][target] for 0 <= size <= min(v, max_size) without 2**v allocation."""
+    import numpy as np
+
+    limit = min(int(v), int(max_size))
+    t_masks = np.array([sum(1 << p for p in t) for t in tickets], dtype=np.uint32)
+    counts = [[0] * (v + 1) for _ in range(limit + 1)]
+    counts[0][0] = 1
+    for size in range(1, limit + 1):
+        n_sub = math.comb(v, size)
+        subsets = np.fromiter(
+            (sum(1 << b for b in combo) for combo in itertools.combinations(range(v), size)),
+            dtype=np.uint32,
+            count=n_sub,
+        )
+        best = np.zeros(n_sub, dtype=np.uint8)
+        for st in range(0, len(t_masks), 64):
+            chunk = t_masks[st : st + 64, None]
+            np.maximum(best, np.bitwise_count(chunk & subsets[None, :]).max(axis=0), out=best)
+        hist = np.bincount(best, minlength=v + 1)
+        row = [0] * (v + 1)
+        running = 0
+        for target in range(size, -1, -1):
+            running += int(hist[target])
+            row[target] = running
+        counts[size] = tuple(row)
+    counts[0] = tuple(counts[0])
+    return tuple(counts)
+
+
 def certified_refinement_applies(v, pick, guarantee, cap, condition=0):
     """Whether the bounded exact-profile improvement can affect this wheel.
 
     All registered games draw at most six numbers. Larger-pick or conditional
     designs keep their previous algorithm; this is also the cache predicate.
     """
-    return (
-        v == 20
-        and 1 <= guarantee < pick <= MAX_CERTIFIED_DRAW
-        and 1 < cap <= _REFINE_MAX_CAP
-        and not (condition and condition > guarantee)
-    )
+    v, pick, guarantee, cap = int(v), int(pick), int(guarantee), int(cap or 0)
+    if not (20 <= v <= MAX_CERTIFIED_LARGE_POOL and 1 <= guarantee < pick <= MAX_CERTIFIED_DRAW):
+        return False
+    if condition and int(condition) > guarantee:
+        return False
+    if cap > 0:
+        return 1 < cap <= _REFINE_MAX_CAP
+    return guarantee <= pick - 2 and (guarantee <= 3 or v <= 22)
 
 
-def _refine_capped_cover(v, pick, guarantee, cap, tickets):
+def _refine_capped_cover(v, pick, guarantee, cap, tickets, *, uncapped: bool = False):
     """Keep legacy geometry unless an exact hit-profile improvement is proved.
 
-    At pool 20 the integer profile is affordable. Compare against the previous
-    optimizer, not merely its unrefined input. Dominance at every intersection
-    size up to six and hit threshold >=3 proves no loss of 3+/4+/5+/6 odds
-    for uniform draws of at most six numbers, while separately protecting the
-    classical guarantee and the next subgroup size.
+    At pools 20..25 the bounded-draw integer profile (size <= 6) is exact and
+    compact. Compare against the previous optimizer, not merely its unrefined
+    input. Dominance at every intersection size up to six and hit threshold >=3
+    proves no loss of 3+/4+/5+/6 odds for uniform draws of at most six numbers,
+    while separately protecting the classical guarantee and the next subgroup size.
     Larger pools keep the previous output without exponential allocation.
     """
-    baseline = _legacy_refine_capped_cover(v, pick, guarantee, cap, tickets)
-    if not certified_refinement_applies(v, pick, guarantee, cap) or len(baseline) != cap:
+    baseline = tuple(tickets) if uncapped else _legacy_refine_capped_cover(v, pick, guarantee, cap, tickets)
+    query_cap = 0 if uncapped else cap
+    if not certified_refinement_applies(v, pick, guarantee, query_cap) or len(baseline) != cap:
+        return baseline
+    if uncapped and len(baseline) > MAX_CERTIFIED_UNCAPPED_TICKETS:
         return baseline
     candidate = _refine_capped_cover_exact(v, pick, guarantee, cap, baseline)
     if candidate == baseline:
         return baseline
-    from covering.probability import wheel_hit_profile
-
-    pool = tuple(range(v))
-    before = wheel_hit_profile(pool, baseline)
-    after = wheel_hit_profile(pool, candidate)
+    limit = max(MAX_CERTIFIED_DRAW, int(guarantee) + 1)
+    before = _bounded_hit_profile(v, baseline, limit)
+    after = _bounded_hit_profile(v, candidate, limit)
     for target in (guarantee, guarantee + 1):
         if after[target][target] < before[target][target]:
             return baseline
@@ -348,7 +383,7 @@ def _refine_capped_cover(v, pick, guarantee, cap, tickets):
     return candidate if strict else baseline
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=64)
 def _canonical_cover(v, pick, guarantee, cap, condition=0):
     """Immutable position design, reused for the same geometry in WF steps.
 
@@ -393,7 +428,9 @@ def _canonical_cover(v, pick, guarantee, cap, condition=0):
         while target is None or sum(bits[i] for i in target) in covered:
             target = next(targets, None)
             if target is None:
-                return tuple(tickets)
+                break
+        if target is None:
+            break
         target_set = set(target)
         remaining = [i for i in universe if i not in target_set]
         candidates = [tuple((*target, *remaining[:pick - guarantee]))]
@@ -426,6 +463,12 @@ def _canonical_cover(v, pick, guarantee, cap, condition=0):
         # Cover partial (oprit de plafon): rafinare locala pentru mai multe
         # grupe de g si g+1 acoperite la acelasi numar de bilete.
         return _refine_capped_cover(v, pick, guarantee, cap, tuple(tickets))
+    if (
+        cap == 0
+        and 1 < len(tickets) <= MAX_CERTIFIED_UNCAPPED_TICKETS
+        and certified_refinement_applies(v, pick, guarantee, 0, condition)
+    ):
+        return _refine_capped_cover(v, pick, guarantee, len(tickets), tuple(tickets), uncapped=True)
     return tuple(tickets)
 
 

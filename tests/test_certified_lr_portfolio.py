@@ -331,3 +331,49 @@ def test_walk_forward_places_certified_any_prize_portfolios():
     assert played_joker
     assert all(len(draw["pool"]) == 24 and len(draw["jokers"]) == 4 for draw in played_joker)
     assert all(_zone_codes(draw["tickets"]) == (35, 35, 35, 35) for draw in played_joker)
+
+
+def test_common_anchor_seven_zone_joker_and_exact_overlap_540_portfolios():
+    from covering.lr_budget import _exact_union_numerators, nearest_single_scheme
+    from covering.lr_schemes import _joker_prize_counts, scheme_numerators
+    from loto_enterprise.core.lr_range_analysis import compare_budget_ranges
+
+    # 7-zone common-anchor Joker portfolio at 275 lei (width 24, 7 distinct Urna 2 balls)
+    lot_j = require_lottery("joker", "RO")
+    near_j, _ = nearest_single_scheme(lot_j, 27500)
+    base_j = scheme_numerators(near_j)
+    _, base_any, base_2j = _joker_prize_counts(near_j)
+    plan_j, = recommend_games(275, ANY_PRIZE, "joker", single_scheme=True)
+    assert plan_j["budget_mode"] == CERTIFIED_PORTFOLIO_MODE
+    assert _codes(plan_j) == [34, 45, 45, 45, 45, 45, 45]
+    assert scoring_width(plan_j) == 24
+    assert plan_j["catalog_joker_slots"] == 7
+    pools_j = tuple(tuple(z["numbers"]) for t in plan_j["tickets"] for z in t)
+    counts_j, j_any, j_2j, distinct_j = _exact_union_numerators("joker", tuple(_codes(plan_j)), pools_j)
+    assert distinct_j == plan_j["variants"] == 39
+    assert all(counts_j[t] >= base_j[t] for t in (3, 4, 5))
+    assert j_2j >= base_2j and plan_j["attained"] == j_any > base_any
+
+    # Exact-union 2-zone 5/40 portfolios at 3700 lei ([27, 46]) and 4850 lei ([17, 48])
+    lot_5 = require_lottery("5/40", "RO")
+    for amount, expected in ((3700, [27, 46]), (4850, [17, 48])):
+        near_5, _ = nearest_single_scheme(lot_5, amount * 100)
+        base_5 = scheme_numerators(near_5)
+        for obj in (FOUR_PLUS, ANY_PRIZE):
+            plan_5, = recommend_games(amount, obj, "5/40", single_scheme=True)
+            assert plan_5["budget_mode"] == CERTIFIED_PORTFOLIO_MODE
+            assert _codes(plan_5) == expected
+            assert scoring_width(plan_5) == 24
+            pools_5 = tuple(tuple(z["numbers"]) for t in plan_5["tickets"] for z in t)
+            counts_5, _, _, distinct_5 = _exact_union_numerators("5/40", tuple(expected), pools_5)
+            assert distinct_5 == plan_5["variants"]
+            assert all(counts_5[t] >= base_5[t] for t in (3, 4, 5))
+            assert plan_5["attained"] == counts_5[4] > base_5[4]
+
+    # Multi-zone inverse range analysis checks portfolio width (22*2 > 36) without running infeasible replay
+    comp = compare_budget_ranges(
+        300, FOUR_PLUS, "6/49", {"6/49": ("fixture.csv", _history(265, 6, 49))},
+        inverse=True, budget_mode=CERTIFIED_PORTFOLIO_MODE,
+    )
+    assert comp["recommended_range"] is None
+    assert comp["ranges"][1]["evaluated"] == 0

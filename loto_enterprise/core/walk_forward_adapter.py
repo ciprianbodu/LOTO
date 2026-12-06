@@ -521,6 +521,12 @@ def _wheel_sig(
             lower += f"|lr{scheme}" if scheme else ""
             padded_lr = padded_lr_signature(int(pool_size), pick, cap) if cap > 0 and not scheme else None
             lower += f"|plr{padded_lr}" if padded_lr else ""
+            from covering.final_profile import final_profile_applies
+
+            draw_n, max_num = _WF_DRAW_UNIVERSE.get(game_type, (pick, 0))
+            final = "|fp1" if (cap >= 65 or _final_refinement) and final_profile_applies(
+                pool_size, pick, g, cap, condition, draw_n, max_num, method
+            ) else ""
             if cap >= 65:
                 # `bd<amprenta>`: designul cu buget precalculat
                 # (`covering_designs/budget/`) când există pentru acest buget.
@@ -528,15 +534,9 @@ def _wheel_sig(
 
                 stored = budget_design_signature(int(pool_size), pick, g, cap)
                 suffix = f"|bd{stored}" if stored else ""
-                return f"{method}|{geometry}|rt1|hp1|bc1{suffix}{lower}"
+                return f"{method}|{geometry}|rt1|hp1|bc1{suffix}{lower}{final}"
             # `sa1`: recoacerea pe șansa exactă (`covering.anneal_hits`) la
             # 1..64 de bilete, acceptată numai fără scădere la vreun prag.
-            from covering.final_profile import final_profile_applies
-
-            draw_n, max_num = _WF_DRAW_UNIVERSE.get(game_type, (pick, 0))
-            final = "|fp1" if _final_refinement and final_profile_applies(
-                pool_size, pick, g, cap, condition, draw_n, max_num, method
-            ) else ""
             return f"{method}|{geometry}|rt1|hp1|sa1{lower}{final}"
         return f"{method}|{geometry}|rt1|hp1"
     except Exception as exc:  # noqa: BLE001

@@ -435,6 +435,25 @@ def _generate_wheel(
     if (
         fn is wheel_hitcover
         and max_num
+        and int(max_variants or 0) >= MIN_TICKETS
+        and len(set(pool)) == len(pool) <= 16
+    ):
+        from covering.final_profile import final_profile_applies
+
+        if final_profile_applies(
+            len(pool), pick, guarantee, max_variants, condition, draw_n, max_num, method
+        ):
+            draws = int(pick) if draw_n is None else int(draw_n)
+            ordered_wheel = _order_by_scores(wheel, scores) if scores else wheel
+            improved, audit = improve_hit_profile(
+                _sorted_pool(pool, scores), ordered_wheel, draw_n=draws
+            )
+            if audit["applied"]:
+                wheel = improved
+                cov = _coverage_pct(wheel, pool, guarantee)
+    if (
+        fn is wheel_hitcover
+        and max_num
         and int(max_variants or 0) > 0
         and len(set(pool)) == len(pool) <= _LR_MAX_POOL
     ):

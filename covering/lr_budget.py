@@ -193,6 +193,24 @@ def _build_pairwise_pools(ns: tuple[int, ...], room: int, p_max: int) -> tuple[i
     return position - 1, tuple(tuple(sorted(items)) for items in zone_lists)
 
 
+def _build_anchor_and_pairwise_pools(ns: tuple[int, ...], room: int, p_max: int):
+    """Try pairwise-only sharing first, then 1..p_max global anchors plus remaining pairwise sharing."""
+    built = _build_pairwise_pools(ns, room, p_max)
+    if built is not None or p_max <= 0:
+        return built
+    for anchor_count in range(1, p_max + 1):
+        if any(size <= anchor_count for size in ns):
+            continue
+        rem = tuple(size - anchor_count for size in ns)
+        sub = _build_pairwise_pools(rem, room - anchor_count, p_max - anchor_count)
+        if sub is not None:
+            sub_width, sub_pools = sub
+            anchor = tuple(range(1, anchor_count + 1))
+            pools = tuple(anchor + tuple(pos + anchor_count for pos in pool) for pool in sub_pools)
+            return anchor_count + sub_width, pools
+    return None
+
+
 @catalog_cache(maxsize=1024)
 def _exact_portfolio_aux(
     game_id: str, codes: tuple[int, ...], pools: tuple[tuple[int, ...], ...],
@@ -264,6 +282,55 @@ def _exact_portfolio_aux(
     return three_plus, (joker_any if joker_urn else None), joker_2j
 
 
+@catalog_cache(maxsize=512)
+def _exact_union_numerators(
+    game_id: str, codes: tuple[int, ...], pools: tuple[tuple[int, ...], ...],
+) -> tuple[dict[int, int], int | None, int | None, int]:
+    """Exact bitset-union numerators across 3..pick_n, Joker prizes, and distinct variant count."""
+    from covering.lr_schemes import _joker_prize_counts
+    from covering.lr_selection import resolve_lr_scheme
+    from loto_enterprise.core.lotteries import require_lottery
+
+    lot = require_lottery(game_id, "RO")
+    pieces = [resolve_lr_scheme(game_id, code) for code in codes]
+    width = max(max(pool) for pool in pools)
+    drawn, max_n = lot.draw_n, lot.max_n
+    joker_urn = lot.geo.second.max_n if lot.geo.second else 0
+    joker_2j = sum(_joker_prize_counts(piece)[2] for piece in pieces) if joker_urn else None
+    zone_rows = [
+        np.array([sum(1 << (pool[p - 1] - 1) for p in row) for row in piece.variants], dtype=np.uint32)
+        for piece, pool in zip(pieces, pools, strict=True)
+    ]
+    all_rows = np.unique(np.concatenate(zone_rows))
+    distinct_variants = int(len(all_rows))
+    zone_masks = [np.uint32(sum(1 << (p - 1) for p in pool)) for pool in pools]
+    outside = max_n - width
+    counts = {t: 0 for t in range(3, lot.pick_n + 1)}
+    joker_any = 0
+    for h in range(1, min(width, drawn) + 1):
+        if drawn - h > outside or (h < 3 and not joker_urn):
+            continue
+        weight = comb(outside, drawn - h)
+        subsets = np.fromiter(
+            (sum(1 << b for b in combo) for combo in combinations(range(width), h)),
+            dtype=np.uint32, count=comb(width, h),
+        )
+        best_hits = np.zeros(len(subsets), dtype=np.uint8)
+        for start in range(0, len(all_rows), 64):
+            chunk = all_rows[start:start + 64, None]
+            np.maximum(best_hits, np.bitwise_count(chunk & subsets[None, :]).max(axis=0), out=best_hits)
+        for t in range(3, lot.pick_n + 1):
+            if h >= t:
+                counts[t] += int(np.count_nonzero(best_hits >= t)) * weight
+        if joker_urn:
+            win3 = best_hits >= 3
+            c3 = int(np.count_nonzero(win3))
+            joker_any += (joker_urn - len(pieces)) * c3 * weight
+            for z_mask in zone_masks:
+                joker_any += int(np.count_nonzero(win3 | ((subsets & z_mask) != 0))) * weight
+    return counts, (joker_any if joker_urn else None), joker_2j, distinct_variants
+
+
 @catalog_cache(maxsize=6)
 def _certified_candidates(game_id: str) -> tuple[dict, ...]:
     """Enumerate all pairwise-disjoint-4+ official LR zone multisets fitting the 5–40 base."""
@@ -280,15 +347,18 @@ def _certified_candidates(game_id: str) -> tuple[dict, ...]:
     exact = {s.code: scheme_numerators(s) for s in schemes}
     unit = round(lot.price * 100)
     p_max = 2 * 4 - lot.draw_n - 1
-    # Every pairwise shared ball serves two zones, so width >= ceil(sum(n)/2) >= ceil(7*count/2).
-    # For room <= 24 and min(n) >= 7, at most 6 zones can ever fit without triple overlaps.
-    max_zones = min(2 * room // min(s.n for s in schemes), lot.geo.second.max_n if lot.geo.second else 6)
+    min_n = min(s.n for s in schemes)
+    max_zones = min(
+        1 + 2 * (room - 1) // max(1, min_n - 1),
+        lot.geo.second.max_n if lot.geo.second else 7,
+        8,
+    )
     thresholds = tuple(range(4, lot.pick_n + 1))
     denominator = comb(lot.max_n, lot.draw_n)
     found = []
     for count in range(2, max_zones + 1):
         for group in combinations_with_replacement(schemes, count):
-            built = _build_pairwise_pools(tuple(s.n for s in group), room, p_max)
+            built = _build_anchor_and_pairwise_pools(tuple(s.n for s in group), room, p_max)
             if built is None:
                 continue
             width, pools = built
@@ -326,6 +396,69 @@ def _certified_candidates(game_id: str) -> tuple[dict, ...]:
     return tuple(found)
 
 
+@catalog_cache(maxsize=6)
+def _exact_overlap_candidates(game_id: str) -> tuple[dict, ...]:
+    """2-zone overlapping LR portfolios inside the 5–40 base with exact union numerators and zero duplicate bets."""
+    from covering.lr_pool_ranking import LR_RESTRICTED_RANGE, lr_pool_capacity
+    from covering.lr_schemes import complete_lr_schemes
+    from loto_enterprise.core.lotteries import require_lottery
+
+    lot = require_lottery(game_id, "RO")
+    room = min(
+        lr_pool_capacity(range(1, lot.max_n + 1)),
+        lr_pool_capacity(range(LR_RESTRICTED_RANGE[0], LR_RESTRICTED_RANGE[1] + 1)),
+    )
+    schemes = complete_lr_schemes(game_id)
+    unit = round(lot.price * 100)
+    p_max = 2 * 4 - lot.draw_n - 1
+    thresholds = tuple(range(4, lot.pick_n + 1))
+    denominator = comb(lot.max_n, lot.draw_n)
+    found = []
+    for s1, s2 in combinations_with_replacement(schemes, 2):
+        if max(s1.n, s2.n) > room:
+            continue
+        shared = s1.n + s2.n - room
+        if shared <= p_max:
+            continue
+        p1 = tuple(range(1, s1.n + 1))
+        p2 = tuple(range(1, shared + 1)) + tuple(range(s1.n + 1, s1.n + 1 + s2.n - shared))
+        pools = (p1, p2)
+        codes = (s1.code, s2.code)
+        variants = s1.size + s2.size
+        counts_all, joker_any, joker_2j, distinct_variants = _exact_union_numerators(game_id, codes, pools)
+        if distinct_variants != variants:
+            continue
+        price = cost_bani(variants, 2, unit, lot.per_ticket)
+        joker_numbers = None
+        if lot.geo.second:
+            joker_numbers = [1, 2] if (s1.size, s1.n) >= (s2.size, s2.n) else [2, 1]
+        counts = {t: counts_all[t] for t in thresholds}
+        found.append({
+            "codes": list(codes),
+            "codes_key": codes,
+            "pools_key": pools,
+            "example_pools": [list(p) for p in pools],
+            "joker_numbers": joker_numbers,
+            "price_bani": price,
+            "variants": variants,
+            "attained": counts[4],
+            "counts": counts,
+            "three_plus": counts_all[3],
+            "joker_any": joker_any,
+            "joker_2j": joker_2j,
+            "denominator": denominator,
+            "upper": None,
+            "optimal": False,
+            "anchor_size": shared,
+            "width": room,
+        })
+    found.sort(key=lambda item: (
+        tuple(-item["counts"][t] for t in thresholds),
+        item["price_bani"], len(item["codes_key"]), item["codes_key"],
+    ))
+    return tuple(found)
+
+
 def _portfolio_dominates(lot, scheme, portfolio, budget_bani, objective: str = FOUR_PLUS) -> bool:
     """Adopt the portfolio only when it fits the 5–40 base and no threshold from 3 falls."""
     from covering.lr_pool_ranking import LR_RESTRICTED_RANGE, lr_pool_capacity
@@ -350,16 +483,24 @@ def _portfolio_dominates(lot, scheme, portfolio, budget_bani, objective: str = F
         return False
     max_pair_shared = max((len(set(a) & set(b)) for a, b in combinations(pools, 2)), default=0)
     baseline = scheme_numerators(scheme)
-    counts = {}
-    for threshold in range(4, lot.pick_n + 1):
-        # Pairwise overlap below this size makes two zones unable to reach the threshold together,
-        # so the union numerator is the exact sum across zones.
-        if max_pair_shared >= 2 * threshold - lot.draw_n:
+    p_max = 2 * 4 - lot.draw_n - 1
+    if max_pair_shared <= p_max:
+        counts = {}
+        for threshold in range(4, lot.pick_n + 1):
+            if max_pair_shared >= 2 * threshold - lot.draw_n:
+                return False
+            counts[threshold] = sum(scheme_numerators(piece)[threshold] for piece in pieces)
+        if any(counts[threshold] < baseline[threshold] for threshold in counts):
             return False
-        counts[threshold] = sum(scheme_numerators(piece)[threshold] for piece in pieces)
-    if any(counts[threshold] < baseline[threshold] for threshold in counts):
-        return False
-    three_plus, joker_any, joker_2j = _exact_portfolio_aux(lot.game_id, codes, pools)
+        three_plus, joker_any, joker_2j = _exact_portfolio_aux(lot.game_id, codes, pools)
+    else:
+        counts_all, joker_any, joker_2j, distinct_variants = _exact_union_numerators(lot.game_id, codes, pools)
+        if distinct_variants != sum(piece.size for piece in pieces):
+            return False
+        counts = {t: counts_all[t] for t in range(4, lot.pick_n + 1)}
+        if any(counts[threshold] < baseline[threshold] for threshold in counts):
+            return False
+        three_plus = counts_all[3]
     if three_plus < baseline[3]:
         return False
     base_any = base_2j = None
@@ -394,30 +535,34 @@ def _best_certified_portfolio(lot, scheme, budget_bani, objective: str = FOUR_PL
     baseline = scheme_numerators(scheme)
     base_any, base_2j = (_joker_prize_counts(scheme)[1:] if lot.geo.second else (None, None))
     if objective == FOUR_PLUS or lot.game_id == "5/40":
-        for item in _certified_candidates(lot.game_id):
-            if item["price_bani"] > budget_bani or item["attained"] <= baseline[4]:
-                continue
-            if any(item["counts"][t] < baseline[t] for t in item["counts"]):
-                continue
-            three_plus, joker_any, joker_2j = _exact_portfolio_aux(
-                lot.game_id, item["codes_key"], item["pools_key"],
-            )
-            if three_plus < baseline[3]:
-                continue
-            if lot.geo.second and (joker_any < base_any or joker_2j < base_2j):
-                continue
-            return {
-                "codes": list(item["codes"]),
-                "example_pools": [list(p) for p in item["pools_key"]],
-                **({"joker_numbers": list(item["joker_numbers"])} if item["joker_numbers"] is not None else {}),
-                "price_bani": item["price_bani"],
-                "variants": item["variants"],
-                "attained": item["attained"],
-                "denominator": item["denominator"],
-                "upper": None,
-                "optimal": False,
-                "anchor_size": item["anchor_size"],
-            }
+        for pool_group in (_certified_candidates(lot.game_id), _exact_overlap_candidates(lot.game_id)):
+            for item in pool_group:
+                if item["price_bani"] > budget_bani or item["attained"] <= baseline[4]:
+                    continue
+                if any(item["counts"][t] < baseline[t] for t in item["counts"]):
+                    continue
+                if "three_plus" in item:
+                    three_plus, joker_any, joker_2j = item["three_plus"], item["joker_any"], item["joker_2j"]
+                else:
+                    three_plus, joker_any, joker_2j = _exact_portfolio_aux(
+                        lot.game_id, item["codes_key"], item["pools_key"],
+                    )
+                if three_plus < baseline[3]:
+                    continue
+                if lot.geo.second and (joker_any < base_any or joker_2j < base_2j):
+                    continue
+                return {
+                    "codes": list(item["codes"]),
+                    "example_pools": [list(p) for p in item["pools_key"]],
+                    **({"joker_numbers": list(item["joker_numbers"])} if item["joker_numbers"] is not None else {}),
+                    "price_bani": item["price_bani"],
+                    "variants": item["variants"],
+                    "attained": item["attained"],
+                    "denominator": item["denominator"],
+                    "upper": None,
+                    "optimal": False,
+                    "anchor_size": item["anchor_size"],
+                }
         return None
 
     best_item = None
@@ -428,36 +573,42 @@ def _best_certified_portfolio(lot, scheme, budget_bani, objective: str = FOUR_PL
         if lot.geo.second
         else comb(lot.max_n, lot.draw_n)
     )
-    for item in _certified_candidates(lot.game_id):
-        if item["price_bani"] > budget_bani:
-            continue
-        if any(item["counts"][t] < baseline[t] for t in item["counts"]):
-            continue
-        three_plus, joker_any, joker_2j = _exact_portfolio_aux(
-            lot.game_id, item["codes_key"], item["pools_key"],
-        )
-        if three_plus < baseline[3]:
-            continue
-        if lot.geo.second:
-            if joker_any <= base_any or joker_2j < base_2j:
+    for pool_group in (_certified_candidates(lot.game_id), _exact_overlap_candidates(lot.game_id)):
+        for item in pool_group:
+            if item["price_bani"] > budget_bani:
                 continue
-            primary = joker_any
-            key = (
-                -joker_any, -item["counts"][4], -item["counts"][5], -three_plus, -joker_2j,
-                item["price_bani"], len(item["codes_key"]), item["codes_key"],
-            )
-        else:
-            if three_plus <= baseline[3]:
+            if any(item["counts"][t] < baseline[t] for t in item["counts"]):
                 continue
-            primary = three_plus
-            key = (
-                -three_plus, -item["counts"][4], -item["counts"][5], -item["counts"][6],
-                item["price_bani"], len(item["codes_key"]), item["codes_key"],
-            )
-        if best_key is None or key < best_key:
-            best_key = key
-            best_item = item
-            best_attained = primary
+            if "three_plus" in item:
+                three_plus, joker_any, joker_2j = item["three_plus"], item["joker_any"], item["joker_2j"]
+            else:
+                three_plus, joker_any, joker_2j = _exact_portfolio_aux(
+                    lot.game_id, item["codes_key"], item["pools_key"],
+                )
+            if three_plus < baseline[3]:
+                continue
+            if lot.geo.second:
+                if joker_any <= base_any or joker_2j < base_2j:
+                    continue
+                primary = joker_any
+                key = (
+                    -joker_any, -item["counts"][4], -item["counts"][5], -three_plus, -joker_2j,
+                    item["price_bani"], len(item["codes_key"]), item["codes_key"],
+                )
+            else:
+                if three_plus <= baseline[3]:
+                    continue
+                primary = three_plus
+                key = (
+                    -three_plus, -item["counts"][4], -item["counts"][5], -item["counts"][6],
+                    item["price_bani"], len(item["codes_key"]), item["codes_key"],
+                )
+            if best_key is None or key < best_key:
+                best_key = key
+                best_item = item
+                best_attained = primary
+        if best_item is not None:
+            break
     if best_item is None:
         return None
     return {
