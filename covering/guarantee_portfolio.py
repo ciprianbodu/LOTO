@@ -180,7 +180,7 @@ def improve_with_lower_guarantees(ordered_pool, wheel, guarantee: int, draw_n: i
 
         trials = [_padded([sorted(pool[p - 1] for p in block) for block in positions], tickets)]
         if (
-            lower >= 4
+            lower >= 3
             and len(positions) < len(tickets)
             and v <= 16
             and not lr_candidates(v, pick, len(tickets))

@@ -391,9 +391,14 @@ def _game_result(entry, *, comparison=None):
                 codes = " + ".join(str(code) for ticket in layout["codes"] for code in ticket)
                 return f"cod {codes} ({lei_text(layout['price_bani'] / 100)})"
 
+            metric_label = (
+                "Orice premiu pe bilet"
+                if result.get("objective") == ANY_PRIZE
+                else "4+ pe aceeași variantă"
+            )
             ui.label(f"Comparație cu validarea precedentă · {comparison['evaluated']} extrageri").classes(
                 "text-subtitle2 text-weight-bold")
-            ui.label(f"4+ pe aceeași variantă · {comparison['current_only']} doar cu {layout_text(new)} · "
+            ui.label(f"{metric_label} · {comparison['current_only']} doar cu {layout_text(new)} · "
                      f"{comparison['previous_only']} doar cu {layout_text(old)} · "
                      f"{comparison['both']} cu ambele configurații.").classes("text-body2")
         if draws := result.get("draws"):

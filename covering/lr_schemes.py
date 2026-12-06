@@ -615,7 +615,7 @@ def improve_with_lr_scheme(
     return (best if audit["applied"] else wheel), audit
 
 
-MAX_PADDED_LR_EXTRA = 32
+MAX_PADDED_LR_EXTRA = 64
 
 
 def padded_lr_candidates(v: int, pick: int, size: int) -> list[LRScheme]:

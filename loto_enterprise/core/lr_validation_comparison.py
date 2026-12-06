@@ -1,13 +1,14 @@
-"""Pair historical 4+ results from two completed LR layouts on the same draws."""
+"""Pair historical objective hits from two completed LR layouts on the same draws."""
 
-from covering.lr_budget import FOUR_PLUS
+from covering.lr_budget import ANY_PRIZE, FOUR_PLUS
 from loto_enterprise.core.lr_played_portfolio import ticket_codes
 
 
 def _layout_and_hits(result):
     draws = result["draws"]
     summary = result["summary"]
-    if (not draws or result.get("error") or result.get("objective") != FOUR_PLUS
+    objective = result.get("objective")
+    if (not draws or result.get("error") or objective not in (FOUR_PLUS, ANY_PRIZE)
             or (result.get("portfolio_refinement") or {}).get("complete") is not True
             or summary.get("evaluated") != len(draws) or summary.get("provisional_draws") != 0):
         return None
@@ -16,21 +17,35 @@ def _layout_and_hits(result):
     if not codes or not all(codes) or type(cost) is not int or cost <= 0:
         return None
     hits = set()
-    for i, draw in enumerate(draws):
-        maximum = draw["ticket_hits"]
-        if (draw.get("error") or type(maximum) is not int or not 0 <= maximum <= 6
-                or draw.get("price_bani") != cost or ticket_codes(draw["tickets"]) != codes):
+    if objective == ANY_PRIZE:
+        if summary.get("any_prize_evaluated") != len(draws):
             return None
-        if maximum >= 4:
-            hits.add(i)
-    if len(hits) != summary.get("ticket_4plus"):
-        return None
+        for i, draw in enumerate(draws):
+            won = draw.get("any_prize")
+            if (draw.get("error") or type(won) is not bool
+                    or draw.get("price_bani") != cost or ticket_codes(draw["tickets"]) != codes):
+                return None
+            if won:
+                hits.add(i)
+        if len(hits) != summary.get("any_prize_hits"):
+            return None
+    else:
+        for i, draw in enumerate(draws):
+            maximum = draw["ticket_hits"]
+            if (draw.get("error") or type(maximum) is not int or not 0 <= maximum <= 6
+                    or draw.get("price_bani") != cost or ticket_codes(draw["tickets"]) != codes):
+                return None
+            if maximum >= 4:
+                hits.add(i)
+        if len(hits) != summary.get("ticket_4plus"):
+            return None
     return {"codes": codes, "price_bani": cost}, hits
 
 
 def _paired_comparison(previous, current):
     if (not previous.get("history_hash") or previous["history_hash"] != current.get("history_hash")
             or previous.get("game") != current.get("game")
+            or previous.get("objective") != current.get("objective")
             or len(previous["draws"]) != len(current["draws"])):
         return None
     before = _layout_and_hits(previous)

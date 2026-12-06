@@ -62,3 +62,27 @@ def test_omit_unpaired_or_incomplete_validation(difference):
     elif difference == "legacy":
         del first["tickets"]
     assert compare_validation_layouts(before, after) == {}
+
+
+def test_any_prize_layouts_compare_paired_wins_and_reject_mismatched_objectives():
+    def any_report(codes, wins, price):
+        draws = [
+            {"date": "2026-04-12", "numbers": [1, 2, 3, 4, 5, n], "any_prize": w,
+             "tickets": [[{"code": code} for code in codes]], "price_bani": price}
+            for n, w in zip((6, 7, 8, 9), wins, strict=True)
+        ]
+        return {"entries": [{"game": "6/49", "result": {
+            "game": "6/49", "history_hash": "shared", "objective": "any_prize", "price_bani": price,
+            "portfolio_refinement": {"complete": True}, "draws": draws,
+            "summary": {"evaluated": 4, "any_prize_evaluated": 4, "any_prize_hits": sum(wins), "provisional_draws": 0},
+        }}]}
+
+    previous = any_report([50], [True, False, False, False], 24050)
+    current = any_report([49, 49], [True, True, False, True], 24050)
+    paired = compare_validation_layouts(previous, current)["6/49"]
+    assert paired == {
+        "previous": {"codes": [[50]], "price_bani": 24050},
+        "current": {"codes": [[49, 49]], "price_bani": 24050},
+        "evaluated": 4, "both": 1, "previous_only": 0, "current_only": 2,
+    }
+    assert compare_validation_layouts(_report([27], [4, 4, 2, 3], 86550), current) == {}

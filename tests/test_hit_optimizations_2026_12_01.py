@@ -95,6 +95,8 @@ def test_guarantee_portfolio_greedy_padding_lifts_top_hits(
         ("5/40", 5, 6, 40, 13, 5, 175, 5, 5955),
         ("5/40", 5, 6, 40, 17, 4, 489, 4, 726986),
         ("5/40", 5, 6, 40, 17, 4, 500, 4, 732552),
+        ("6/49", 6, 6, 49, 12, 6, 86, 5, 19970),
+        ("5/40", 5, 6, 40, 15, 5, 391, 5, 13224),
     ],
 )
 def test_padded_lr_schemes_remove_cliff_above_official_sizes(

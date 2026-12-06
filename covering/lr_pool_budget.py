@@ -729,7 +729,11 @@ def restrict_to_pool(plan, objective, pool, jokers=(), *, time_limit_s=None, can
             if time_limit_s is not None:
                 deadline = monotonic() + seconds
             selected, attained, price, report = _refine_layout(*args, seconds, cancelled)
-        if explicit_slots is not None and not use_bonus and tuple((c, p, v) for c, p, v, _ in selected) == zones:
+        if (
+            explicit_slots is not None
+            and tuple((c, p, v) for c, p, v, _ in selected) == zones
+            and (not use_bonus or len(set(explicit_slots)) == len(set(s for *_, s in selected)))
+        ):
             selected = tuple((c, p, v, explicit_slots[i]) for i, (c, p, v, _) in enumerate(selected))
 
         if (attained != upper and width == len(pool) and selected and not search_issues(report)

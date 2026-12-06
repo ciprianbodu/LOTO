@@ -229,9 +229,14 @@ def _ticket_details(plan, *, expanded=False, displayed_rows=None):
     rows = _ticket_rows(plan) if displayed_rows is None else displayed_rows
     with ui.expansion(f"Bilete · {plan['game_name']}", value=expanded).classes("w-full min-w-0"):
         if plan.get("budget_mode") == CERTIFIED_PORTFOLIO_MODE:
+            target_note = (
+                "iar șansa de premiu este mai mare"
+                if plan.get("objective") == ANY_PRIZE
+                else "iar 4+ este mai mare"
+            )
             ui.label(
-                "Mai multe zone oficiale, cu prețul în suma introdusă. Fiecare prag de la 4 până la bilet "
-                "este cel puțin egal cu zona unică, iar 4+ este mai mare. Câștigul este combinatoric, la extrageri uniforme."
+                "Mai multe zone oficiale, cu prețul în suma introdusă. Fiecare prag de la 3 până la bilet "
+                f"este cel puțin egal cu zona unică, {target_note}. Câștigul este combinatoric, la extrageri uniforme."
             ).classes("text-caption")
         if not refinement_complete(plan):
             ui.label("Selecție provizorie. Calculul a folosit bilete de rezervă. La următoarea generare se reia rafinarea.").classes("text-warning")

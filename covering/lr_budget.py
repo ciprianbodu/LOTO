@@ -193,7 +193,7 @@ def _build_pairwise_pools(ns: tuple[int, ...], room: int, p_max: int) -> tuple[i
     return position - 1, tuple(tuple(sorted(items)) for items in zone_lists)
 
 
-@catalog_cache(maxsize=256)
+@catalog_cache(maxsize=1024)
 def _exact_portfolio_aux(
     game_id: str, codes: tuple[int, ...], pools: tuple[tuple[int, ...], ...],
 ) -> tuple[int, int | None, int | None]:
@@ -326,7 +326,7 @@ def _certified_candidates(game_id: str) -> tuple[dict, ...]:
     return tuple(found)
 
 
-def _portfolio_dominates(lot, scheme, portfolio, budget_bani) -> bool:
+def _portfolio_dominates(lot, scheme, portfolio, budget_bani, objective: str = FOUR_PLUS) -> bool:
     """Adopt the portfolio only when it fits the 5–40 base and no threshold from 3 falls."""
     from covering.lr_pool_ranking import LR_RESTRICTED_RANGE, lr_pool_capacity
     from covering.lr_schemes import _joker_prize_counts, scheme_numerators
@@ -357,28 +357,79 @@ def _portfolio_dominates(lot, scheme, portfolio, budget_bani) -> bool:
         if max_pair_shared >= 2 * threshold - lot.draw_n:
             return False
         counts[threshold] = sum(scheme_numerators(piece)[threshold] for piece in pieces)
-    if counts[4] != portfolio.get("attained") or counts[4] <= baseline[4]:
-        return False
     if any(counts[threshold] < baseline[threshold] for threshold in counts):
         return False
     three_plus, joker_any, joker_2j = _exact_portfolio_aux(lot.game_id, codes, pools)
     if three_plus < baseline[3]:
         return False
+    base_any = base_2j = None
     if lot.geo.second:
         _, base_any, base_2j = _joker_prize_counts(scheme)
         if joker_any < base_any or joker_2j < base_2j:
             return False
-    return True
+    if objective == ANY_PRIZE and lot.geo.second:
+        expected_denom = lot.geo.second.max_n * comb(lot.max_n, lot.draw_n)
+        return (
+            portfolio.get("denominator") == expected_denom
+            and portfolio.get("attained") == joker_any
+            and joker_any > base_any
+        )
+    if objective == ANY_PRIZE and lot.game_id == "6/49":
+        return (
+            portfolio.get("denominator") == comb(lot.max_n, lot.draw_n)
+            and portfolio.get("attained") == three_plus
+            and three_plus > baseline[3]
+        )
+    return (
+        portfolio.get("denominator") == comb(lot.max_n, lot.draw_n)
+        and counts[4] == portfolio.get("attained")
+        and counts[4] > baseline[4]
+    )
 
 
-def _best_certified_portfolio(lot, scheme, budget_bani) -> dict | None:
+def _best_certified_portfolio(lot, scheme, budget_bani, objective: str = FOUR_PLUS) -> dict | None:
     """Best affordable multi-zone portfolio strictly dominating the nearest single scheme."""
     from covering.lr_schemes import _joker_prize_counts, scheme_numerators
 
     baseline = scheme_numerators(scheme)
     base_any, base_2j = (_joker_prize_counts(scheme)[1:] if lot.geo.second else (None, None))
+    if objective == FOUR_PLUS or lot.game_id == "5/40":
+        for item in _certified_candidates(lot.game_id):
+            if item["price_bani"] > budget_bani or item["attained"] <= baseline[4]:
+                continue
+            if any(item["counts"][t] < baseline[t] for t in item["counts"]):
+                continue
+            three_plus, joker_any, joker_2j = _exact_portfolio_aux(
+                lot.game_id, item["codes_key"], item["pools_key"],
+            )
+            if three_plus < baseline[3]:
+                continue
+            if lot.geo.second and (joker_any < base_any or joker_2j < base_2j):
+                continue
+            return {
+                "codes": list(item["codes"]),
+                "example_pools": [list(p) for p in item["pools_key"]],
+                **({"joker_numbers": list(item["joker_numbers"])} if item["joker_numbers"] is not None else {}),
+                "price_bani": item["price_bani"],
+                "variants": item["variants"],
+                "attained": item["attained"],
+                "denominator": item["denominator"],
+                "upper": None,
+                "optimal": False,
+                "anchor_size": item["anchor_size"],
+            }
+        return None
+
+    best_item = None
+    best_key = None
+    best_attained = 0
+    denominator = (
+        lot.geo.second.max_n * comb(lot.max_n, lot.draw_n)
+        if lot.geo.second
+        else comb(lot.max_n, lot.draw_n)
+    )
     for item in _certified_candidates(lot.game_id):
-        if item["price_bani"] > budget_bani or item["attained"] <= baseline[4]:
+        if item["price_bani"] > budget_bani:
             continue
         if any(item["counts"][t] < baseline[t] for t in item["counts"]):
             continue
@@ -387,21 +438,40 @@ def _best_certified_portfolio(lot, scheme, budget_bani) -> dict | None:
         )
         if three_plus < baseline[3]:
             continue
-        if lot.geo.second and (joker_any < base_any or joker_2j < base_2j):
-            continue
-        return {
-            "codes": list(item["codes"]),
-            "example_pools": [list(p) for p in item["pools_key"]],
-            **({"joker_numbers": list(item["joker_numbers"])} if item["joker_numbers"] is not None else {}),
-            "price_bani": item["price_bani"],
-            "variants": item["variants"],
-            "attained": item["attained"],
-            "denominator": item["denominator"],
-            "upper": None,
-            "optimal": False,
-            "anchor_size": item["anchor_size"],
-        }
-    return None
+        if lot.geo.second:
+            if joker_any <= base_any or joker_2j < base_2j:
+                continue
+            primary = joker_any
+            key = (
+                -joker_any, -item["counts"][4], -item["counts"][5], -three_plus, -joker_2j,
+                item["price_bani"], len(item["codes_key"]), item["codes_key"],
+            )
+        else:
+            if three_plus <= baseline[3]:
+                continue
+            primary = three_plus
+            key = (
+                -three_plus, -item["counts"][4], -item["counts"][5], -item["counts"][6],
+                item["price_bani"], len(item["codes_key"]), item["codes_key"],
+            )
+        if best_key is None or key < best_key:
+            best_key = key
+            best_item = item
+            best_attained = primary
+    if best_item is None:
+        return None
+    return {
+        "codes": list(best_item["codes"]),
+        "example_pools": [list(p) for p in best_item["pools_key"]],
+        **({"joker_numbers": list(best_item["joker_numbers"])} if best_item["joker_numbers"] is not None else {}),
+        "price_bani": best_item["price_bani"],
+        "variants": best_item["variants"],
+        "attained": best_attained,
+        "denominator": denominator,
+        "upper": None,
+        "optimal": False,
+        "anchor_size": best_item["anchor_size"],
+    }
 
 
 def recommend_games(
@@ -429,10 +499,10 @@ def recommend_games(
         if single_scheme:
             plan = _single_scheme_plan(lot, budget_bani, objective)
             mode = SINGLE_SCHEME_MODE
-            if allow_portfolio and objective == FOUR_PLUS:
+            if allow_portfolio:
                 scheme, _price = nearest_single_scheme(lot, budget_bani)
-                candidate = _best_certified_portfolio(lot, scheme, budget_bani)
-                if candidate is not None and _portfolio_dominates(lot, scheme, candidate, budget_bani):
+                candidate = _best_certified_portfolio(lot, scheme, budget_bani, objective)
+                if candidate is not None and _portfolio_dominates(lot, scheme, candidate, budget_bani, objective):
                     plan = candidate
                     mode = CERTIFIED_PORTFOLIO_MODE
         elif objective == ANY_PRIZE and lot.game_id == "6/49":

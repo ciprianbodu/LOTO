@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from covering.lr_budget import (
-    CERTIFIED_PORTFOLIO_MODE, FOUR_PLUS, SINGLE_SCHEME_MODE, recommend_games, scoring_width,
+    ANY_PRIZE, CERTIFIED_PORTFOLIO_MODE, FOUR_PLUS, SINGLE_SCHEME_MODE, recommend_games, scoring_width,
     selects_official_layout, single_scheme_mode,
 )
 from covering.lr_pool_budget import positional_recipe
@@ -253,3 +253,81 @@ def test_joker_urna2_ranks_prioritize_larger_zones_and_survive_placement():
     placed = positional_recipe(plan, unequal["width"], 3).place(range(1, unequal["width"] + 1), [19, 7, 3])
     zones = [z for t in placed["tickets"] for z in t]
     assert [z["joker"] for z in zones] == [7, 19, 3]
+
+
+@pytest.mark.parametrize(
+    ("game", "amount", "expected_codes"),
+    [
+        ("6/49", 250, [49, 49]),
+        ("6/49", 300, [49, 57]),
+        ("6/49", 1100, [56, 56]),
+        ("6/49", 1500, [57, 58]),
+        ("5/40", 200, [15, 17]),
+        ("5/40", 425, [15, 15, 25]),
+        ("5/40", 900, [25, 26]),
+        ("5/40", 3000, [16, 46]),
+        ("joker", 125, [35, 35, 45]),
+        ("joker", 171, [35, 35, 35, 35]),
+        ("joker", 225, [35, 45, 45, 45, 45, 45]),
+        ("joker", 300, [34, 34, 34, 45, 45, 45]),
+        ("joker", 550, [13, 35, 35, 45, 45]),
+        ("joker", 1000, [12, 45, 45, 45]),
+    ],
+)
+def test_certified_portfolios_dominate_for_any_prize_without_threshold_regression(
+    game, amount, expected_codes
+):
+    from math import comb
+    from covering.lr_budget import _exact_portfolio_aux, nearest_single_scheme
+    from covering.lr_schemes import _joker_prize_counts, scheme_numerators
+
+    lot = require_lottery(game, "RO")
+    near_scheme, _ = nearest_single_scheme(lot, amount * 100)
+    baseline = scheme_numerators(near_scheme)
+    plan, = recommend_games(amount, ANY_PRIZE, game, single_scheme=True)
+    assert plan["budget_mode"] == CERTIFIED_PORTFOLIO_MODE
+    assert _codes(plan) == expected_codes
+    assert plan["price_bani"] <= amount * 100
+    assert scoring_width(plan) <= 24
+    tails = _tails(game, expected_codes)
+    for threshold, value in tails.items():
+        assert value >= baseline[threshold]
+    pools_key = tuple(tuple(z["numbers"]) for t in plan["tickets"] for z in t)
+    three_plus, joker_any, joker_2j = _exact_portfolio_aux(game, tuple(expected_codes), pools_key)
+    assert three_plus >= baseline[3]
+    if game == "joker":
+        denom, base_any, base_2j = _joker_prize_counts(near_scheme)
+        assert plan["denominator"] == denom
+        assert plan["attained"] == joker_any > base_any
+        assert joker_2j >= base_2j
+    elif game == "6/49":
+        assert plan["denominator"] == comb(lot.max_n, lot.draw_n)
+        assert plan["attained"] == three_plus > baseline[3]
+    else:
+        assert plan["denominator"] == comb(lot.max_n, lot.draw_n)
+        assert plan["attained"] == tails[4] > baseline[4]
+
+
+def test_walk_forward_places_certified_any_prize_portfolios():
+    from loto_enterprise.core.lr_walk_forward import validate_lr_walk_forward
+
+    report_649 = validate_lr_walk_forward(
+        "6/49", ("fixture.csv", _history(24, 6, 49)), budget_lei=250, objective=ANY_PRIZE, scheme=49,
+        inverse=False, restricted=False, dynamic=True, lookback=100, hit_target=4, joker_size=5,
+        depth=20, budget_mode=CERTIFIED_PORTFOLIO_MODE,
+    )
+    assert report_649["price_bani"] == 24050
+    played_649 = [draw for draw in report_649["draws"] if "error" not in draw]
+    assert played_649
+    assert all(len(draw["pool"]) == 20 for draw in played_649)
+    assert all(_zone_codes(draw["tickets"]) == (49, 49) for draw in played_649)
+
+    report_joker = validate_lr_walk_forward(
+        "joker", ("fixture.csv", _history(24, 5, 45, bonus=True)), budget_lei=171, objective=ANY_PRIZE,
+        scheme=35, inverse=False, restricted=False, dynamic=True, lookback=100, hit_target=4, joker_size=1,
+        depth=20, budget_mode=CERTIFIED_PORTFOLIO_MODE,
+    )
+    played_joker = [draw for draw in report_joker["draws"] if "error" not in draw]
+    assert played_joker
+    assert all(len(draw["pool"]) == 24 and len(draw["jokers"]) == 4 for draw in played_joker)
+    assert all(_zone_codes(draw["tickets"]) == (35, 35, 35, 35) for draw in played_joker)

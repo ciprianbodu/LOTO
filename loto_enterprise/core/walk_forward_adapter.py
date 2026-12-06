@@ -505,6 +505,13 @@ def _wheel_sig(
                     )
                 ):
                     candidates.append("gp-greedy-pad1")
+                if (
+                    int(pool_size) <= 16
+                    and cap > 0
+                    and (sz3 := complete_design_size(int(pool_size), pick, 3)) is not None
+                    and sz3 < cap
+                ):
+                    candidates.append("gp-greedy-pad3")
                 lower = f"|lg2:{_sources_digest(*candidates)}"
             # `lr<amprenta>`: schema redusă LR cu exact `cap` variante pe acest
             # pool (`covering_designs/lr/`), adoptată numai certificată.
