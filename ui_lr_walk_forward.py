@@ -1,4 +1,6 @@
 """Validate the LR ticket selection and inspect its historical tickets by draw."""
+import csv
+import io
 import logging
 from datetime import date, datetime
 
@@ -156,10 +158,52 @@ def _draw_table(draws, inverse, joker, *, game=None, expansion=None):
     witnesses = {}
     all_indices = range(len(draws))
     hits = [i for i, draw in enumerate(draws) if (draw.get("ticket_hits") or 0) >= 4]
+    prizes_3plus = [
+        i for i, draw in enumerate(draws)
+        if draw.get("any_prize") is True or draw.get("objective_hit") is True or (draw.get("ticket_hits") or 0) >= 3
+    ]
     indices = all_indices
-    with ui.row().classes("w-full items-center gap-x-4 gap-y-1"):
+
+    def export_csv():
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        export_cols = [
+            ("date", "Extragere"), ("numbers", "Numere extrase"), ("ticket_hits", "Maxim pe o varianta LR"),
+            ("pool_hits", "Potriviri in pool"), ("pool", "Pool testat"),
+            *([("excluded_pool", "Pool direct exclus")] if inverse else []),
+            *([("joker_drawn", "Bila Joker extrasa"), ("jokers", "Pool Urna 2"),
+               *([("excluded_jokers", "Bile Joker excluse")] if inverse else []),
+               ("joker_hit", "Bila in pool"), ("ticket_joker_hit", "Joker + >=1 pe varianta")] if joker else []),
+            ("objective_hit", "Obiectiv atins"), ("any_prize", "Orice premiu"), ("selected_method", "Metoda"),
+        ]
+        writer.writerow([label for _, label in export_cols])
+        for idx in reversed(list(indices)):
+            d = draws[idx]
+            csv_row = []
+            for key, _ in export_cols:
+                val = d.get(key)
+                if key == "date":
+                    csv_row.append(_date(val))
+                elif key in ("numbers", "pool", "excluded_pool", "jokers", "excluded_jokers"):
+                    csv_row.append(" ".join(map(str, val or ())))
+                elif key == "selected_method":
+                    csv_row.append((val or {}).get("method", "") if isinstance(val, dict) else (val or ""))
+                elif isinstance(val, bool):
+                    csv_row.append("Da" if val else "Nu")
+                else:
+                    csv_row.append("" if val is None else str(val))
+            writer.writerow(csv_row)
+        slug = (str(game or "lr").replace("/", "_")).lower()
+        payload = ("\ufeff" + buf.getvalue()).encode("utf-8")
+        ui.download(payload, f"istoric_walk_forward_{slug}.csv")
+
+    with ui.row().classes("w-full flex-wrap items-center gap-x-4 gap-y-1"):
         only_hits = ui.checkbox(f"Arată doar extragerile cu 4+ pe aceeași variantă ({len(hits)})")
+        only_prizes = ui.checkbox(f"Arată extragerile cu premiu sau 3+ ({len(prizes_3plus)})")
         day_filter = ui.input("Data extragerii").props("type=date stack-label clearable dense outlined")
+        reset_btn = ui.button("Resetează filtrele", icon="filter_alt_off").props("flat dense no-caps size=sm")
+        reset_btn.set_visibility(False)
+        ui.button("Descarcă CSV", icon="download", on_click=export_csv).props("outline dense no-caps size=sm")
     ui.label("Verdele subliniază numerele extrase aflate în pool și potrivirile de pe varianta afișată. "
              "Câștigul brut include toate variantele premiate în simularea extragerii.").classes("text-caption")
 
@@ -236,15 +280,28 @@ def _draw_table(draws, inverse, joker, *, game=None, expansion=None):
 
     def change_filter():
         nonlocal indices
-        eligible = hits if only_hits.value else all_indices
+        if only_hits.value:
+            eligible = hits
+        elif only_prizes.value:
+            eligible = prizes_3plus
+        else:
+            eligible = all_indices
         day = day_filter.value
         indices = [i for i in eligible if str(draws[i].get("date"))[:10] == day] if day else eligible
+        reset_btn.set_visibility(bool(only_hits.value or only_prizes.value or day))
         pager.max = max(1, (len(indices) + page_size - 1) // page_size)
         pager.set_value(1)
         pager.set_visibility(pager.max > 1)
         table.rows = rows(1)
 
+    def reset_filters():
+        only_hits.set_value(False)
+        only_prizes.set_value(False)
+        day_filter.set_value("")
+
+    reset_btn.on_click(reset_filters)
     only_hits.on_value_change(change_filter)
+    only_prizes.on_value_change(change_filter)
     day_filter.on_value_change(change_filter)
     if lookup is None:
         return

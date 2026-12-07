@@ -160,10 +160,56 @@ def _ticket_rows(plan):
     ]
 
 
+def _format_ticket_slip_text(records, game_names) -> str:
+    """Format recommended LR tickets into a clean text slip for clipboard or .txt download."""
+    lines = []
+    for record in records:
+        if not record.get("tickets"):
+            continue
+        game_title = game_names.get(record["game"], record.get("game_name", record["game"]))
+        header = f"=== {game_title} · {_recommended_codes(record['tickets'])} ==="
+        paid = record.get("paid_variants", record.get("variants"))
+        if type(paid) is int:
+            header += f" · {count(paid, 'variante', 'variantă')}"
+        if record.get("price_bani") is not None:
+            header += f" · {_price(record['price_bani'])} cu taxă"
+        lines.append(header)
+        if record.get("target_day"):
+            target = date.fromisoformat(str(record["target_day"])[:10])
+            lines.append(f"Tragerea din {target:%d.%m.%Y}")
+        for ticket_no, ticket in enumerate(record["tickets"], start=1):
+            for zone_idx, area in enumerate(ticket):
+                zone_letter = chr(ord("A") + zone_idx)
+                nums = ", ".join(map(str, area["numbers"]))
+                line = f"  Bilet {ticket_no} · Zona {zone_letter} · Cod LR {area['code']} ({area['pool_size']} numere): {nums}"
+                if area.get("joker") is not None:
+                    line += f" | Joker (Urna 2): {area['joker']}"
+                lines.append(line)
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
+def _copy_text_action(text: str, message: str = "Biletele au fost copiate în clipboard.") -> None:
+    ui.clipboard.write(text)
+    ui.notify(message, type="positive")
+
+
 def _show_recommended_pools(records, game_names):
-    ui.label("Pool recomandat").props('role="heading" aria-level="3"').classes(
-        "lr-pool-heading text-h6 text-weight-bold"
-    )
+    with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+        ui.label("Pool recomandat").props('role="heading" aria-level="3"').classes(
+            "lr-pool-heading text-h6 text-weight-bold"
+        )
+        slip_text = _format_ticket_slip_text(records, game_names)
+        if slip_text:
+            with ui.row().classes("items-center gap-1"):
+                ui.button(
+                    "Copiază biletele", icon="content_copy",
+                    on_click=lambda t=slip_text: _copy_text_action(t),
+                ).props("outline dense no-caps size=sm")
+                ui.button(
+                    "Descarcă .txt", icon="download",
+                    on_click=lambda t=slip_text: ui.download(t.encode("utf-8"), "bilete_lr_recomandate.txt"),
+                ).props("outline dense no-caps size=sm")
     for record in records:
         target = date.fromisoformat(record["target_day"])
         draw = f"Tragerea din {target:%d.%m.%Y}"
@@ -188,7 +234,7 @@ def _show_recommended_pools(records, game_names):
                         ui.label(f"Bilet {number} · Zona {chr(ord('A') + zone)} · Cod LR {area['code']}").classes(
                             "text-caption"
                         )
-                    with ui.row().classes("w-full items-center gap-2").props('role="group" aria-label="Numere principale"'):
+                    with ui.row().classes("w-full flex-wrap items-center gap-2").props('role="group" aria-label="Numere principale"'):
                         if record["game"] == "joker":
                             ui.label("Urna 1").classes("text-caption")
                         for ball in area["numbers"]:
@@ -371,9 +417,23 @@ def _render_recommendations(records, budget_lei, objective):
         return
     first = records[0]
     rows = _ticket_rows(first)
-    single = first.get("budget_mode") == SINGLE_SCHEME_MODE
+    official = selects_official_layout(first.get("budget_mode"))
     with ui.card().props("flat bordered").classes("w-full border-l-4 border-positive gap-1"):
-        ui.label(f"Sugestie pentru {lei_text(budget_lei)} · {first['game_name']}").classes("text-h6 text-weight-bold")
+        with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+            ui.label(f"Sugestie pentru {lei_text(budget_lei)} · {first['game_name']}").classes("text-h6 text-weight-bold")
+            slip_first = _format_ticket_slip_text([first], {first["game"]: first["game_name"]})
+            if slip_first and hasattr(ui, "clipboard"):
+                with ui.row().classes("items-center gap-1"):
+                    ui.button(
+                        "Copiază", icon="content_copy",
+                        on_click=lambda t=slip_first: _copy_text_action(t, "Sugestia a fost copiată în clipboard."),
+                    ).props("outline dense no-caps size=sm")
+                    ui.button(
+                        "Descarcă .txt", icon="download",
+                        on_click=lambda t=slip_first, g=first["game"].replace("/", "_"): ui.download(
+                            t.encode("utf-8"), f"sugestie_lr_{g}.txt"
+                        ),
+                    ).props("outline dense no-caps size=sm")
         ui.label(_recommended_codes(first["tickets"])).classes("text-subtitle2 text-weight-bold")
         _show_ticket_numbers(first, rows)
         ui.label(
@@ -381,7 +441,7 @@ def _render_recommendations(records, budget_lei, objective):
             f"{count(len(first['tickets']), 'bilete', 'bilet')} · "
             f"{count(first['variants'], 'variante', 'variantă')}"
         ).classes("text-body2")
-        if single:
+        if official:
             ui.label(_budget_difference(first)).classes("text-body2 text-weight-bold")
         ui.label(
             f"Șansă teoretică la o extragere uniformă · {_OBJECTIVES[objective]} · "
@@ -410,7 +470,7 @@ def _render_recommendations(records, budget_lei, objective):
         ("variants", "Variante"),
         ("price", "Total cu taxă"), ("chance", "Șansă teoretică"),
     ]
-    if single:
+    if official:
         fields.append(("difference", "Diferență față de suma aleasă"))
     else:
         fields.append(("bound", "Limită superioară"))
@@ -418,8 +478,9 @@ def _render_recommendations(records, budget_lei, objective):
     for plan in records:
         upper = plan["upper"]
         playable = bool(plan["tickets"])
+        plan_official = selects_official_layout(plan.get("budget_mode"))
         rows.append({
-            "difference": _budget_difference(plan) if single and playable else "—",
+            "difference": _budget_difference(plan) if plan_official and playable else "—",
             "game": plan["game_name"],
             "codes": _recommended_codes(plan["tickets"]) if playable else "—",
             "tickets": len(plan["tickets"]),
@@ -432,7 +493,7 @@ def _render_recommendations(records, budget_lei, objective):
         })
     if len(records) > 1:
         _responsive_table(fields, rows, row_key="game", label="Compararea jocurilor pentru suma aleasă")
-    elif not single and rows[0]["bound"] != "—":
+    elif not official and rows[0]["bound"] != "—":
         ui.label(f"Demonstrația pentru acest buget · {rows[0]['bound']}").classes("text-caption")
 
 
@@ -758,6 +819,18 @@ def lr_budget_slider(value=DEFAULT_BUDGET_LEI, *, with_entry=False):
     with ui.row().classes("w-full justify-between text-caption"):
         ui.label(lei_text(minimum))
         ui.label(lei_text(maximum))
+    if with_entry:
+        presets = [p for p in (100, 171, 250, 300, 500, 1000) if minimum <= p <= maximum]
+        if presets:
+            def set_preset(amount):
+                entry.set_value(amount)
+                slider.set_value(amount)
+
+            with ui.row().classes("w-full flex-wrap items-center gap-1 mt-1"):
+                for preset in presets:
+                    ui.button(
+                        f"{preset} lei", on_click=lambda a=preset: set_preset(a),
+                    ).props("outline dense no-caps size=xs")
     return (slider, entry) if with_entry else slider
 
 
@@ -854,11 +927,15 @@ def lr_budget_panel(
         .lr-pool-heading { color: #166534; }
         body.body--dark .lr-pool-heading { color: #86efac; }
         .lr-pool-ball {
-            border-radius: 9999px; min-width: 2.25rem; padding: .25rem .45rem;
+            border-radius: 9999px; min-width: 2.25rem; padding: .25rem .5rem;
             text-align: center; font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums;
             color: #14532d; background-color: #dcfce7;
+            border: 1px solid rgba(20, 83, 45, 0.25); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
         }
-        body.body--dark .lr-pool-ball { color: #bbf7d0; background-color: #14532d; }
+        body.body--dark .lr-pool-ball {
+            color: #bbf7d0; background-color: #14532d;
+            border-color: rgba(134, 239, 172, 0.32);
+        }
         .lr-ticket-table .lr-ticket-numbers span:last-child {
             color: #166534; font-weight: 700; font-variant-numeric: tabular-nums;
         }

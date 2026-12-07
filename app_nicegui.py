@@ -4715,10 +4715,25 @@ def main_page() -> None:
         }
     """)
 
-    with ui.header().classes("loto-header items-center justify-between"):
-        ui.label("Loto Enterprise Wheeling").classes("text-h6").tooltip(APP_TITLE)
-        if BUILD_TIMESTAMP:
-            ui.label(f"Versiune · {BUILD_TIMESTAMP}").classes("gt-sm text-caption")
+    with ui.header().classes("loto-header items-center justify-between gap-2 flex-wrap"):
+        with ui.row().classes("items-center gap-2"):
+            ui.button(icon="tune", on_click=lambda: drawer.toggle()).props(
+                "flat round dense color=white aria-label=\"Panou setări\""
+            ).classes("gt-sm").tooltip("Arată / ascunde panoul de setări")
+            ui.label("Loto Enterprise Wheeling").classes("text-h6").tooltip(APP_TITLE)
+        with ui.row().classes("items-center gap-3"):
+            if _selected_country() == _LOT.RO:
+                ui.link("Bilete LR", "#lr-recommended-pools").classes(
+                    "gt-xs text-white no-underline text-caption font-semibold opacity-90 hover:opacity-100"
+                )
+                ui.link("Validare WF", "#lr-walk-forward").classes(
+                    "gt-xs text-white no-underline text-caption font-semibold opacity-90 hover:opacity-100"
+                )
+                ui.link("Rulări generale", "#general-runs").classes(
+                    "gt-sm text-white no-underline text-caption font-semibold opacity-90 hover:opacity-100"
+                )
+            if BUILD_TIMESTAMP:
+                ui.label(f"Versiune · {BUILD_TIMESTAMP}").classes("gt-sm text-caption opacity-80")
 
     # ---- Sidebar (drawer stânga) ----
     with ui.left_drawer(fixed=False).props("width=360 bordered").classes("p-3") as drawer:
@@ -5256,8 +5271,8 @@ def main_page() -> None:
                 on_replay_change=lambda value: change_lr_choices(replay_policy=value),
                 depth_control=lambda: _walk_forward_depth_selector("Istoric pentru validarea walk-forward LR"),
             )
-        general = (ui.expansion("Rulări generale și rezultate recuperate", value=False)
-                   if budget_slider is not None else ui.column())
+        general = (ui.expansion("Rulări generale și rezultate recuperate", value=False).props('id="general-runs"')
+                   if budget_slider is not None else ui.column().props('id="general-runs"'))
         with general.classes("w-full min-w-0"):
             if budget_slider is not None:
                 ui.label("Această secțiune conține analizele generatorului general și ale Re-Bench-ului general. "

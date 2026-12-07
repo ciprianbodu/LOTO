@@ -119,6 +119,167 @@ def test_recovered_pool_distinguishes_winning_variants_from_winning_draws():
                 assert any("Cod 27" in t and "173 de variante" in t and "865,50 lei" in t for t in labels)
                 assert any("4+ · 54/750" in t for t in labels)
                 assert "Variante premiate în simulare · 84" in labels
+                buttons = [x for x in host.descendants() if isinstance(x, ui.button)]
+                assert {"Copiază biletele", "Descarcă .txt"} <= {b.text for b in buttons}
+        finally:
+            client.delete()
+
+    asyncio.run(scenario())
+
+
+def _click_button(btn, client):
+    from nicegui import events
+
+    for lst in btn._event_listeners.values():
+        if lst.type == "click":
+            events.handle_event(lst.handler, events.ClickEventArguments(sender=btn, client=client))
+
+
+def test_walk_forward_prize_3plus_filter_reset_and_csv_export(monkeypatch):
+    downloads = []
+    monkeypatch.setattr(panel.ui, "download", lambda content, filename, **_: downloads.append((content, filename)))
+    rows = [
+        {"date": "2026-03-01", "numbers": [1, 2, 3, 4, 5, 6], "pool": [1, 2, 7, 8, 9, 10],
+         "pool_hits": 2, "ticket_hits": 2, "objective_hit": False, "any_prize": False,
+         "selected_method": {"method": "frequency"}},
+        {"date": "2026-03-05", "numbers": [1, 2, 3, 11, 12, 13], "pool": [1, 2, 3, 8, 9, 10],
+         "pool_hits": 3, "ticket_hits": 3, "objective_hit": False, "any_prize": True,
+         "selected_method": {"method": "ewma"}},
+        {"date": "2026-03-08", "numbers": [1, 2, 3, 4, 12, 13], "pool": [1, 2, 3, 4, 9, 10],
+         "pool_hits": 4, "ticket_hits": 4, "objective_hit": True, "any_prize": True,
+         "selected_method": {"method": "markov"}},
+    ]
+
+    async def scenario():
+        client = Client(ui.page("/test-lr-wf-filters-csv"))
+        try:
+            with client, ui.column() as host:
+                panel._draw_table(rows, inverse=False, joker=False, game="6/49")
+                nodes = list(host.descendants())
+                table = next(x for x in nodes if isinstance(x, ui.table))
+                checkboxes = [x for x in nodes if isinstance(x, ui.checkbox)]
+                only_4plus, only_prizes = checkboxes[0], checkboxes[1]
+                buttons = {x.text: x for x in nodes if isinstance(x, ui.button)}
+                reset_btn = buttons["Resetează filtrele"]
+                csv_btn = buttons["Descarcă CSV"]
+
+                assert not reset_btn.visible
+                assert [r["id"] for r in table.rows] == [2, 1, 0]
+
+                only_prizes.set_value(True)
+                assert reset_btn.visible
+                assert [r["id"] for r in table.rows] == [2, 1]
+
+                # Exporting CSV respects the active filter and includes UTF-8 BOM
+                _click_button(csv_btn, client)
+                assert len(downloads) == 1
+                payload, fname = downloads[0]
+                assert fname == "istoric_walk_forward_6_49.csv"
+                text = payload.decode("utf-8-sig")
+                lines = [ln for ln in text.strip().splitlines() if ln]
+                assert len(lines) == 3  # header + 2 filtered draws
+                assert "markov" in lines[1] and "ewma" in lines[2]
+
+                # Reset button clears active filters and hides itself
+                _click_button(reset_btn, client)
+                assert not only_prizes.value
+                assert not only_4plus.value
+                assert not reset_btn.visible
+                assert [r["id"] for r in table.rows] == [2, 1, 0]
+        finally:
+            client.delete()
+
+    asyncio.run(scenario())
+
+
+def test_certified_portfolio_recommendations_show_budget_difference_and_slip_export():
+    from covering.lr_budget import CERTIFIED_PORTFOLIO_MODE, SINGLE_SCHEME_MODE
+    from ui_lr_budget import _format_ticket_slip_text, _render_recommendations, lr_budget_slider
+
+    portfolio_plan = {
+        "game": "joker", "game_name": "Joker",
+        "budget_mode": CERTIFIED_PORTFOLIO_MODE,
+        "budget_bani": 30150, "price_bani": 29950,
+        "variants": 42, "attained": 1200, "denominator": 100000,
+        "optimal": False, "upper": None, "refinement_complete": True,
+        "objective": FOUR_PLUS,
+        "tickets": [
+            [
+                {"code": 25, "pool_size": 8, "numbers": [1, 2, 3, 4, 5, 6, 7, 8], "joker": 11},
+                {"code": 25, "pool_size": 8, "numbers": [9, 10, 11, 12, 13, 14, 15, 16], "joker": 12},
+            ]
+        ],
+    }
+    single_plan = {
+        "game": "5/40", "game_name": "Loto 5/40",
+        "budget_mode": SINGLE_SCHEME_MODE,
+        "budget_bani": 30150, "price_bani": 20050,
+        "variants": 40, "attained": 1500, "denominator": 100000,
+        "optimal": True, "upper": None, "refinement_complete": True,
+        "objective": FOUR_PLUS,
+        "tickets": [[{"code": 26, "pool_size": 12, "numbers": list(range(1, 13)), "joker": None}]],
+    }
+
+    slip = _format_ticket_slip_text([portfolio_plan], {"joker": "Joker"})
+    assert "Joker (Urna 2): 11" in slip and "Zona B" in slip
+
+    async def scenario():
+        client = Client(ui.page("/test-certified-portfolio-ui"))
+        try:
+            with client, ui.column() as host:
+                slider, entry = lr_budget_slider(100, with_entry=True)
+                preset_buttons = {x.text: x for x in host.descendants() if isinstance(x, ui.button)}
+                assert "250 lei" in preset_buttons
+                _click_button(preset_buttons["250 lei"], client)
+                assert slider.value == 250 and entry.value == 250
+
+                _render_recommendations([portfolio_plan, single_plan], 301.50, FOUR_PLUS)
+                labels = [x.text for x in host.descendants() if isinstance(x, ui.label)]
+                assert "2,00 lei sub suma aleasă" in labels
+                tables = [x for x in host.descendants() if isinstance(x, ui.table)]
+                comp_table = tables[-1]
+                col_names = [c["name"] for c in comp_table.columns]
+                assert "difference" in col_names and "bound" not in col_names
+                assert comp_table.rows[0]["difference"] == "2,00 lei sub suma aleasă"
+                assert comp_table.rows[1]["difference"] == "101,00 lei sub suma aleasă"
+        finally:
+            client.delete()
+
+    asyncio.run(scenario())
+
+
+def test_results_pool_body_renders_copy_pool_and_download_variants(monkeypatch):
+    import app_nicegui  # noqa: F401  (binds ui_results helpers)
+    import ui_results
+
+    downloads = []
+    monkeypatch.setattr(ui_results.ui, "download", lambda content, filename, **_: downloads.append((content, filename)))
+    sample = {
+        "hard_core": [3, 7, 12, 19, 25, 31, 44],
+        "hard_core_joker": [9],
+        "hard_core_stats": {},
+        "variants": [[3, 7, 12, 19, 25, 9], [3, 7, 12, 19, 31, 9]],
+        "guarantee": 4,
+        "total_draws": 500,
+        "context": {"coverage_pct": 100.0},
+        "audit": {},
+    }
+
+    async def scenario():
+        client = Client(ui.page("/test-results-pool-export"))
+        try:
+            with client, ui.column() as host:
+                ui_results._render_pool_body("joker.csv", "joker", sample)
+                buttons = {x.text: x for x in host.descendants() if isinstance(x, ui.button)}
+                assert "Copiază pool" in buttons
+                assert "Descarcă variante (2)" in buttons
+                _click_button(buttons["Descarcă variante (2)"], client)
+                assert len(downloads) == 1
+                payload, fname = downloads[0]
+                assert fname == "variante_joker.csv"
+                lines = payload.decode("utf-8-sig").strip().splitlines()
+                assert len(lines) == 3
+                assert '1,"3, 7, 12, 19, 25, 9"' == lines[1]
         finally:
             client.delete()
 

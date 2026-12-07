@@ -2071,9 +2071,36 @@ def _render_pool_body(fname: str, game: str, data: dict) -> None:
     # lookback, doar pe fereastra lui, nu pe tot CSV-ul.
     _lb = float((data.get("audit") or {}).get("lookback_pct") or 0)
     _where = f"în ultimele {_lb:g}% din istoric" if 0 < _lb < 100 else "în istoric"
-    ui.label(
-        f"Nucleu dur (pool) — în paranteză, de câte ori a ieșit numărul {_where}:"
-    ).classes("text-bold mt-2")
+    with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap mt-2"):
+        ui.label(
+            f"Nucleu dur (pool) — în paranteză, de câte ori a ieșit numărul {_where}:"
+        ).classes("text-bold")
+        with ui.row().classes("items-center gap-1"):
+            if pool:
+                _pool_sorted = sorted(int(x) for x in pool)
+                _j_played = data.get("hard_core_joker") or []
+                _pool_clip = ", ".join(map(str, _pool_sorted))
+                if _j_played:
+                    _pool_clip += f" | Joker: {', '.join(map(str, _j_played))}"
+                ui.button(
+                    "Copiază pool", icon="content_copy",
+                    on_click=lambda txt=_pool_clip: (
+                        ui.clipboard.write(txt),
+                        ui.notify("Pool-ul a fost copiat în clipboard.", type="positive"),
+                    ),
+                ).props("outline dense no-caps size=sm")
+            if variants:
+                def _download_variants_csv(vs=variants, gname=str(game)):
+                    lines = ["varianta,numere"]
+                    for idx_v, var in enumerate(vs, start=1):
+                        lines.append(f'{idx_v},"{", ".join(str(int(x)) for x in var)}"')
+                    slug = gname.replace("/", "_").replace(" ", "_").lower()
+                    ui.download(("\ufeff" + "\n".join(lines)).encode("utf-8"), f"variante_{slug}.csv")
+
+                ui.button(
+                    f"Descarcă variante ({len(variants)})", icon="download",
+                    on_click=_download_variants_csv,
+                ).props("outline dense no-caps size=sm")
     _badges(pool, stats)
     _cd = _consecutive_pool_diagnostic(data)
     if _cd:
