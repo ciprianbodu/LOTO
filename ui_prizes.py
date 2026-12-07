@@ -430,7 +430,8 @@ class WalkForwardPrizeHistoryLookup(PrizeHistoryLookup):
         return _walk_forward_request(self.game, row)
 
 
-def walk_forward_prize_text(game: str, row: dict, view: PrizeView) -> HitPrizeText:
+def walk_forward_prize_text(game: str, row: dict, view: PrizeView, *,
+                            pending_text: str = "Se încarcă premiile oficiale") -> HitPrizeText:
     """Gross historical value of every winning paid entry across all LR zones."""
     from loto_enterprise.core.generated_prize import prize_for_category_counts
 
@@ -451,7 +452,7 @@ def walk_forward_prize_text(game: str, row: dict, view: PrizeView) -> HitPrizeTe
     if request is None:
         return HitPrizeText("Extragere neconfirmată")
     if view.state in {"pending", "busy"}:
-        return HitPrizeText("Se încarcă premiile oficiale")
+        return HitPrizeText(pending_text)
     draw = view.draw
     when, numbers, joker = request
     if (draw is None or canonical != _GAMES.get(str(draw.game).casefold())

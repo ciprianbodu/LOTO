@@ -16,6 +16,7 @@ from ui_runtime import *
 from ui_runtime import _lr_guarantee_text, _lr_guarantees_text
 from loto_enterprise.core import lotteries as _LOT
 from loto_enterprise.core.ro_text import count
+from ui_lr_portfolio import bind_copy_button
 from ui_shared import PROJECT_ROOT, atomic_write_text, render_html_safe
 
 logger = logging.getLogger("app_nicegui")
@@ -2082,12 +2083,9 @@ def _render_pool_body(fname: str, game: str, data: dict) -> None:
                 _pool_clip = ", ".join(map(str, _pool_sorted))
                 if _j_played:
                     _pool_clip += f" | Joker: {', '.join(map(str, _j_played))}"
-                ui.button(
-                    "Copiază pool", icon="content_copy",
-                    on_click=lambda txt=_pool_clip: (
-                        ui.clipboard.write(txt),
-                        ui.notify("Pool-ul a fost copiat în clipboard.", type="positive"),
-                    ),
+                bind_copy_button(
+                    ui.button("Copiază pool", icon="content_copy"), _pool_clip,
+                    "Pool-ul a fost copiat în clipboard.",
                 ).props("outline dense no-caps size=sm")
             if variants:
                 def _download_variants_csv(vs=variants, gname=str(game)):

@@ -172,13 +172,13 @@ def test_walk_forward_key_names_the_budget_branch():
     key = wf._wheel_sig(16, "6/49", 4, None, 100)
     assert key.startswith("hitcover|") and "|bc1" in key
     # Din 2026-10-12 designul cu buget precalculat, când există, își pune
-    # amprenta secțiunii în cheie; fără design (5/40 pool 16) cheia se oprește la `bc1`.
+    # amprenta secțiunii înaintea versiunii profilului final (`fp1`).
     stored = budget_design_signature(16, 6, 4, 100)
     if stored:
-        assert key.endswith(f"|bc1|bd{stored}") and re.fullmatch(r"[0-9a-f]{12}", stored)
+        assert key.endswith(f"|bc1|bd{stored}|fp1") and re.fullmatch(r"[0-9a-f]{12}", stored)
     else:
-        assert key.endswith("|bc1")
-    assert wf._wheel_sig(16, "5/40", 4, None, 100).endswith("|bc1")
+        assert key.endswith("|bc1|fp1")
+    assert wf._wheel_sig(16, "5/40", 4, None, 100).endswith("|bc1|fp1")
     size = complete_design_size(16, 6, 4)
     full = wf._wheel_sig(16, "6/49", 4, None, size)
     assert full.startswith("lajolla|") and full.endswith("|bf1") and "|cd" in full

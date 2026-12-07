@@ -109,6 +109,20 @@ _LEGACY_GOLDENS = [
 ]
 
 
+def _enumerated_profile(v, pick, wheel):
+    """Count draws with a winning ticket directly for all protected thresholds."""
+    masks = tuple(sum(1 << position for position in ticket) for ticket in wheel)
+    profile = []
+    for size in range(3, 7):
+        best_hits = Counter()
+        for subset in itertools.combinations(range(v), size):
+            draw = sum(1 << position for position in subset)
+            best_hits[max((draw & ticket).bit_count() for ticket in masks)] += 1
+        for threshold in range(3, min(size, pick) + 1):
+            profile.append(sum(count for hits, count in best_hits.items() if hits >= threshold))
+    return profile
+
+
 @pytest.mark.parametrize("v,pick,g,cap,digest", _LEGACY_GOLDENS)
 def test_cached_legacy_search_matches_frozen_old_geometry(v, pick, g, cap, digest):
     # A conditional request suppresses refinement but uses exactly the same
@@ -116,8 +130,18 @@ def test_cached_legacy_search_matches_frozen_old_geometry(v, pick, g, cap, diges
     raw = large._canonical_cover(v, pick, g, cap, g + 1)
     actual = large._legacy_refine_capped_cover(v, pick, g, cap, raw)
     assert hashlib.sha256(repr(actual).encode("ascii")).hexdigest() == digest
-    if v > 20:
-        assert large._canonical_cover(v, pick, g, cap) == actual
+    if v <= 20:
+        return
+    canonical = large._canonical_cover(v, pick, g, cap)
+    if v > 25:
+        assert canonical == actual
+    elif canonical != actual:
+        assert len(set(canonical)) == len(canonical) == len(actual)
+        assert set().union(*canonical) == set().union(*actual)
+        before = _enumerated_profile(v, pick, actual)
+        after = _enumerated_profile(v, pick, canonical)
+        assert all(a >= b for a, b in zip(after, before, strict=True))
+        assert after != before
 
 
 @pytest.mark.parametrize("cap", (152, 250))
@@ -167,8 +191,10 @@ def test_refinement_keeps_global_rng_untouched_and_is_reproducible():
 
 @pytest.mark.parametrize("v,pick,g,cap,c,expected", [
     (20,6,4,152,0,True), (20,5,4,404,4,True), (20,6,3,4096,3,True),
-    (19,6,4,152,0,False), (21,6,4,152,0,False), (20,6,6,152,0,False),
-    (20,6,4,0,0,False), (20,6,4,1,0,False), (20,6,4,4097,0,False),
+    (19,6,4,152,0,False), (21,6,4,152,0,True), (20,6,6,152,0,False),
+    (20,6,4,0,0,True), (20,6,4,1,0,False), (20,6,4,4097,0,False),
+    (25,6,4,152,0,True), (26,6,4,152,0,False), (20,6,4,-1,0,False),
+    (22,6,4,0,0,True), (23,6,4,0,0,False), (25,6,3,0,0,True),
     (20,7,4,152,0,False), (20,6,4,152,5,False), (20,6,0,152,0,False),
 ])
 def test_certificate_scope(v,pick,g,cap,c,expected):

@@ -2110,6 +2110,13 @@ de buget și butonul verde „Generează recomandarea” deschid panoul „Bilet
 analiză”. Schimbarea bugetului actualizează glisoarele. Alegerea manuală a unui cod LR actualizează imediat
 câmpul și glisorul de buget la costul complet al acelui cod. La Joker, codul 34 are nouă variante
 și costă 63,50 lei cu taxa inclusă. Dimensiunea urnei a doua nu schimbă bugetul. Numerele de jucat apar după validarea istorică.
+În Auto, portofoliile certificate care încap în suma introdusă sunt comparate împreună,
+inclusiv cele cu zone suprapuse. Calculul exact al suprapunerilor se face după verificarea costului
+cu taxe. Criteriul principal este probabilitatea de 4+ pe aceeași variantă plătită.
+Pragurile secundare se verifică față de schema individuală de referință.
+TXT-ul recomandării preia data țintă din înregistrarea acelei generări. În CSV-ul walk-forward,
+fiecare rând păstrează zonele și bilele Joker asociate, costul în bani, numărul de variante
+premiate pe categorie și câștigul brut când suma oficială este disponibilă la export.
 Numerele din „Pool recomandat” apar cu verde, sus în formular, lângă joc, codul LR, cost și data tragerii. La Joker, bila de pe bilet apare separat sub Urna 2. La redeschidere, formularul citește din registrul prospectiv ultima recomandare salvată care are validare walk-forward.
 Rezumatul de lângă pool folosește validarea salvată cu acea recomandare și indică extragerile cu 4+, 5+ și, la 6/49, 6 pe aceeași variantă. În tabelul walk-forward se pot filtra extragerile cu minimum patru potriviri pe o variantă. Rezultatele generatorului general, inclusiv cele recuperate, au o secțiune separată. În tabel, verdele identifică potrivirile dintre numerele extrase și pool, iar coloana cu varianta LR arată numerele potrivite pe aceeași variantă. Câștigul potențial brut însumează premiile oficiale ale tuturor variantelor câștigătoare din acea extragere. Când valoarea nu este disponibilă, tabelul indică motivul.
 Lângă pool apar variantele jucate pe extragere, numărul extragerilor cu 4+ pe o variantă și totalul variantelor premiate în simulare. Filtrul după dată păstrează extragerile speciale și se poate combina cu filtrul 4+. Când două validări complete consecutive au coduri LR diferite, același obiectiv, același istoric și exact aceleași extrageri în ordine, tabelul arată câte extrageri câștigătoare (4+ sau orice premiu, după obiectiv) sunt comune și câte apar numai la fiecare configurație. Comparația include prețul fiecărui bilet.

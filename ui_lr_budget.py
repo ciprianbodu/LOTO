@@ -27,7 +27,7 @@ from loto_enterprise.core.lr_range_analysis import RANGES, compare_budget_ranges
 from loto_enterprise.core.lotteries import games_for_country, require_lottery
 from loto_enterprise.core.lr_ticket_experts import ONLINE_TICKET_EXPERTS
 from loto_enterprise.core.ro_text import count, lei_text
-from ui_lr_portfolio import _percent, _price, lr_layout_label
+from ui_lr_portfolio import _percent, _price, bind_copy_button, lr_layout_label
 from ui_lr_rebench import lr_rebench_decisions
 from ui_shared import report_restricted_range
 
@@ -168,7 +168,7 @@ def _format_ticket_slip_text(records, game_names) -> str:
             continue
         game_title = game_names.get(record["game"], record.get("game_name", record["game"]))
         header = f"=== {game_title} · {_recommended_codes(record['tickets'])} ==="
-        paid = record.get("paid_variants", record.get("variants"))
+        paid = record.get("paid_variants", record.get("variants", (record.get("walk_forward") or {}).get("variants")))
         if type(paid) is int:
             header += f" · {count(paid, 'variante', 'variantă')}"
         if record.get("price_bani") is not None:
@@ -177,6 +177,8 @@ def _format_ticket_slip_text(records, game_names) -> str:
         if record.get("target_day"):
             target = date.fromisoformat(str(record["target_day"])[:10])
             lines.append(f"Tragerea din {target:%d.%m.%Y}")
+        else:
+            lines.append("Data tragerii nu este confirmată.")
         for ticket_no, ticket in enumerate(record["tickets"], start=1):
             for zone_idx, area in enumerate(ticket):
                 zone_letter = chr(ord("A") + zone_idx)
@@ -189,11 +191,6 @@ def _format_ticket_slip_text(records, game_names) -> str:
     return "\n".join(lines).strip()
 
 
-def _copy_text_action(text: str, message: str = "Biletele au fost copiate în clipboard.") -> None:
-    ui.clipboard.write(text)
-    ui.notify(message, type="positive")
-
-
 def _show_recommended_pools(records, game_names):
     with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
         ui.label("Pool recomandat").props('role="heading" aria-level="3"').classes(
@@ -202,9 +199,9 @@ def _show_recommended_pools(records, game_names):
         slip_text = _format_ticket_slip_text(records, game_names)
         if slip_text:
             with ui.row().classes("items-center gap-1"):
-                ui.button(
-                    "Copiază biletele", icon="content_copy",
-                    on_click=lambda t=slip_text: _copy_text_action(t),
+                bind_copy_button(
+                    ui.button("Copiază biletele", icon="content_copy"), slip_text,
+                    "Biletele au fost copiate în clipboard.",
                 ).props("outline dense no-caps size=sm")
                 ui.button(
                     "Descarcă .txt", icon="download",
@@ -424,9 +421,9 @@ def _render_recommendations(records, budget_lei, objective):
             slip_first = _format_ticket_slip_text([first], {first["game"]: first["game_name"]})
             if slip_first and hasattr(ui, "clipboard"):
                 with ui.row().classes("items-center gap-1"):
-                    ui.button(
-                        "Copiază", icon="content_copy",
-                        on_click=lambda t=slip_first: _copy_text_action(t, "Sugestia a fost copiată în clipboard."),
+                    bind_copy_button(
+                        ui.button("Copiază", icon="content_copy"), slip_first,
+                        "Sugestia a fost copiată în clipboard.",
                     ).props("outline dense no-caps size=sm")
                     ui.button(
                         "Descarcă .txt", icon="download",
@@ -1237,6 +1234,12 @@ def lr_budget_panel(
                         'role="alert"'
                     ).classes("text-warning")
                 else:
+                    if registered:
+                        target_days = {entry["game"]: entry["target_day"] for entry in registered}
+                        plans = [
+                            {**plan, "target_day": target_days[plan["game"]]} if plan["game"] in target_days else plan
+                            for plan in plans
+                        ]
                     _render_recommendations(plans, amount, goal)
             if confirmed:
                 # Keep the previous ticket in place until its entire replacement has rendered.

@@ -97,11 +97,28 @@ def test_full_cover_full_system_and_huge_caps_are_not_refined(monkeypatch):
     large._canonical_cover.cache_clear()
     # garantie == pick: sistem complet, fara prag peste garantie
     large._canonical_cover(49, 6, 6, 10)
-    # fara plafon: cover complet, nu se rafineaza
-    large._canonical_cover(21, 6, 4, 0)
+    # La pool 23, un cover complet de garanție 4 depășește domeniul certificat.
+    large._canonical_cover(23, 6, 4, 0)
     # plafon peste limita de rafinare: se sare (rapid)
     large._canonical_cover(49, 6, 4, large._REFINE_MAX_CAP + 1)
     assert called == []
+
+
+def test_eligible_uncapped_cover_keeps_its_complete_guarantee(monkeypatch):
+    calls = []
+
+    def spy(v, pick, guarantee, cap, tickets, *, uncapped=False):
+        calls.append((v, pick, guarantee, cap, uncapped))
+        return tuple(tickets)
+
+    monkeypatch.setattr(large, "_refine_capped_cover", spy)
+    large._canonical_cover.cache_clear()
+    try:
+        wheel = large._canonical_cover(21, 6, 4, 0)
+        assert calls == [(21, 6, 4, len(wheel), True)]
+        assert len(_covered(wheel, 4)) == math.comb(21, 4)
+    finally:
+        large._canonical_cover.cache_clear()
 
 
 def test_generate_wheel_large_pool_reports_at_least_the_greedy_coverage(monkeypatch):

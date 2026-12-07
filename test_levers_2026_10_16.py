@@ -87,11 +87,21 @@ def test_guarantee_equal_to_pick_is_not_dominated_by_a_lower_guarantee(game, n):
 
 
 def test_guarantee_equal_to_pick_gains_against_the_old_construction(monkeypatch):
-    after, _ = generate_wheel("hitcover", POOL, 5, 5, 100, SCORES, draw_n=6, max_num=40)
+    import covering.final_profile as final_profile
+
+    def tickets():
+        wheel, _ = generate_wheel("hitcover", POOL, 5, 5, 100, SCORES, draw_n=6, max_num=40)
+        assert len({tuple(sorted(ticket)) for ticket in wheel}) == len(wheel) == 100
+        return _p(wheel, 6, 40)
+
+    current = tickets()
+    # Reconstruct the two October algorithms before December's final-profile swaps.
+    monkeypatch.setattr(final_profile, "final_profile_applies", lambda *a, **k: False)
+    october = tickets()
     monkeypatch.setattr(dispatch, "improve_with_lower_guarantees", lambda *a, **k: (a[1], {"applied": False}))
-    before, _ = generate_wheel("hitcover", POOL, 5, 5, 100, SCORES, draw_n=6, max_num=40)
-    p0, p1 = _p(before, 6, 40), _p(after, 6, 40)
-    assert _dominates(p1, p0, 5) and p1[3] > p0[3] * 1.2  # 5/40 pool 16, 100 de bilete: 33,0% -> 45,6%
+    before = tickets()
+    assert _dominates(october, before, 5) and october[3] > before[3] * 1.2
+    assert all(current[t] >= october[t] - 1e-15 for t in range(3, 6))
 
 
 def test_more_tickets_no_longer_lower_the_chances_at_guarantee_six():

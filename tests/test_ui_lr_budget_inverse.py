@@ -453,6 +453,8 @@ def test_prospective_registration_requires_an_explicit_generate_click(monkeypatc
         assert len(rendered) == 1 and not ledger_writes
         await button.on_click.call_args.args[0]()
         assert len(rendered) == 2
+        assert "target_day" not in rendered[0][0][0]
+        assert rendered[1][0][0]["target_day"] == "2026-11-26"
         assert ledger_writes == [([{"game": "6/49"}], {})]
         assert any("26.11.2026" in call.args[0] for call in view.label.call_args_list if call.args)
         slider.value = 170

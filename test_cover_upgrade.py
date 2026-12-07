@@ -83,8 +83,8 @@ def test_budget_section_update_preserves_other_budget_cache_keys(tmp_path, monke
     sig65 = budget_designs.budget_design_signature(16, 6, 4, 65)
     sig66 = budget_designs.budget_design_signature(16, 6, 4, 66)
     before = {cap: wf._wheel_sig(16, "6/49", 4, None, cap) for cap in (0, 64, 65, 66)}
-    assert before[65].endswith(f"|bc1|bd{sig65}")
-    assert before[66].endswith(f"|bc1|bd{sig66}")
+    assert before[65].endswith(f"|bc1|bd{sig65}|fp1")
+    assert before[66].endswith(f"|bc1|bd{sig66}|fp1")
 
     section65[-1] = blocks[66]
     _replace_file(path, "B 65\n" + _block_text(section65) + text66)

@@ -149,9 +149,9 @@ def test_a_file_replaced_with_the_same_date_is_read_again(tmp_path, monkeypatch)
 def test_walk_forward_key_carries_the_stored_section_fingerprint(monkeypatch):
     key = wf._wheel_sig(16, "6/49", 4, None, 100)
     stored = bd.budget_design_signature(16, 6, 4, 100)
-    assert stored and key.endswith(f"|bc1|bd{stored}")
+    assert stored and key.endswith(f"|bc1|bd{stored}|fp1")
     monkeypatch.setattr(bd, "budget_design_signature", lambda *a, **k: None)
-    assert wf._wheel_sig(16, "6/49", 4, None, 100).endswith("|bc1")
+    assert wf._wheel_sig(16, "6/49", 4, None, 100).endswith("|bc1|fp1")
 
 
 def test_engine_budget_path_uses_the_stored_design():

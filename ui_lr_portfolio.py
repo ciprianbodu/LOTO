@@ -1,10 +1,29 @@
 """Compare exact main-number hit probabilities for complete Romanian reduced schemes."""
 from collections import Counter
+import json
 import logging
 
 from nicegui import run, ui
 
 from covering.lr_schemes import lr_schemes
+
+
+def bind_copy_button(button, text, success_message):
+    """Write during the browser click so clipboard permissions use the user gesture."""
+    def notify_result(event):
+        if event.args.get("copied") is True:
+            ui.notify(success_message, type="positive")
+        else:
+            ui.notify("Browserul nu a permis copierea în clipboard.", type="warning")
+
+    return button.on("click", notify_result, js_handler=f"""async () => {{
+        try {{
+            await navigator.clipboard.writeText({json.dumps(text)});
+            emit({{copied: true}});
+        }} catch {{
+            emit({{copied: false}});
+        }}
+    }}""")
 
 
 def _percent(count, denominator):

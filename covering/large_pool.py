@@ -346,7 +346,7 @@ def certified_refinement_applies(v, pick, guarantee, cap, condition=0):
         return False
     if cap > 0:
         return 1 < cap <= _REFINE_MAX_CAP
-    return guarantee <= pick - 2 and (guarantee <= 3 or v <= 22)
+    return cap == 0 and guarantee <= pick - 2 and (guarantee <= 3 or v <= 22)
 
 
 def _refine_capped_cover(v, pick, guarantee, cap, tickets, *, uncapped: bool = False):

@@ -1,5 +1,9 @@
 """A typed budget keeps the nearest official zone unless a portfolio strictly dominates it."""
 
+from functools import lru_cache
+from itertools import combinations
+from math import comb
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -30,6 +34,43 @@ def _tails(game, codes):
         assert shared < 2 * threshold - lot.draw_n
         counts[threshold] = sum(scheme_numerators(piece)[threshold] for piece in pieces)
     return counts
+
+
+@lru_cache(maxsize=32)
+def _exact_played_tails(game, codes, pools):
+    """Count the union by extending each winning subset within the played pool."""
+    lot = require_lottery(game, "RO")
+    rows = [
+        tuple(pool[position - 1] for position in row)
+        for code, pool in zip(codes, pools, strict=True)
+        for row in resolve_lr_scheme(game, code).variants
+    ]
+    numbers = {ball for row in rows for ball in row}
+    outside = lot.max_n - len(numbers)
+    bits = tuple(1 << (ball - 1) for ball in numbers)
+    counts = {}
+    for threshold in range(3, lot.pick_n + 1):
+        layer = {
+            sum(1 << (ball - 1) for ball in subset)
+            for row in rows for subset in combinations(row, threshold)
+        }
+        total = 0
+        for inside in range(threshold, lot.draw_n + 1):
+            total += len(layer) * comb(outside, lot.draw_n - inside)
+            if inside < lot.draw_n:
+                layer = {mask | bit for mask in layer for bit in bits if not mask & bit}
+        counts[threshold] = total
+    return counts
+
+
+def _played_tails(game, plan):
+    zones = [zone for ticket in plan["tickets"] for zone in ticket]
+    codes = tuple(zone["code"] for zone in zones)
+    pools = tuple(tuple(zone["numbers"]) for zone in zones)
+    shared = max((len(set(a) & set(b)) for a, b in combinations(pools, 2)), default=0)
+    if shared + require_lottery(game, "RO").draw_n < 8:
+        return _tails(game, codes)
+    return _exact_played_tails(game, codes, pools)
 
 
 def test_known_amounts_keep_the_nearest_single_scheme():
@@ -186,12 +227,12 @@ def test_official_layout_modes():
     [
         ("6/49", 350, [49, 57], 404541),
         ("6/49", 650, [49, 56], 404541),
-        ("6/49", 1100, [56, 56], 500016),
-        ("6/49", 1500, [57, 58], 609906),
+        ("6/49", 1100, [57, 59], 1273204),
+        ("6/49", 1500, [56, 59], 1279792),
         ("5/40", 425, [15, 15, 25], 186200),
         ("5/40", 600, [18, 25], 246960),
         ("5/40", 900, [25, 26], 358050),
-        ("5/40", 3000, [16, 46], 793380),
+        ("5/40", 3000, [35, 37], 919644),
         ("joker", 171, [35, 35, 35, 35], 4516),
         ("joker", 225, [24, 35, 35, 35], 6089),
         ("joker", 300, [24, 24, 24], 8106),
@@ -216,13 +257,15 @@ def test_constrained_certified_portfolios_dominate_across_all_thresholds(
     assert _codes(plan) == expected_codes
     assert plan["price_bani"] <= amount * 100
     assert scoring_width(plan) <= 24
-    tails = _tails(game, expected_codes)
+    tails = _played_tails(game, plan)
     assert plan["attained"] == tails[4] == min_gain_4plus > baseline[4]
     for threshold, value in tails.items():
         assert value >= baseline[threshold]
     pools_key = tuple(tuple(z["numbers"]) for t in plan["tickets"] for z in t)
     three_plus, joker_any, joker_2j = _exact_portfolio_aux(game, tuple(expected_codes), pools_key)
     assert three_plus >= baseline[3]
+    if 3 in tails:
+        assert three_plus == tails[3]
     if lot.geo.second:
         _, base_any, base_2j = _joker_prize_counts(near_scheme)
         assert joker_any >= base_any and joker_2j >= base_2j
@@ -260,12 +303,12 @@ def test_joker_urna2_ranks_prioritize_larger_zones_and_survive_placement():
     [
         ("6/49", 250, [49, 49]),
         ("6/49", 300, [49, 57]),
-        ("6/49", 1100, [56, 56]),
-        ("6/49", 1500, [57, 58]),
+        ("6/49", 1100, [57, 59]),
+        ("6/49", 1500, [57, 59]),
         ("5/40", 200, [15, 17]),
         ("5/40", 425, [15, 15, 25]),
         ("5/40", 900, [25, 26]),
-        ("5/40", 3000, [16, 46]),
+        ("5/40", 3000, [35, 37]),
         ("joker", 125, [35, 35, 45]),
         ("joker", 171, [35, 35, 35, 35]),
         ("joker", 225, [35, 45, 45, 45, 45, 45]),
@@ -289,12 +332,14 @@ def test_certified_portfolios_dominate_for_any_prize_without_threshold_regressio
     assert _codes(plan) == expected_codes
     assert plan["price_bani"] <= amount * 100
     assert scoring_width(plan) <= 24
-    tails = _tails(game, expected_codes)
+    tails = _played_tails(game, plan)
     for threshold, value in tails.items():
         assert value >= baseline[threshold]
     pools_key = tuple(tuple(z["numbers"]) for t in plan["tickets"] for z in t)
     three_plus, joker_any, joker_2j = _exact_portfolio_aux(game, tuple(expected_codes), pools_key)
     assert three_plus >= baseline[3]
+    if 3 in tails:
+        assert three_plus == tails[3]
     if game == "joker":
         denom, base_any, base_2j = _joker_prize_counts(near_scheme)
         assert plan["denominator"] == denom

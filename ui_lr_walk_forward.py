@@ -1,6 +1,7 @@
 """Validate the LR ticket selection and inspect its historical tickets by draw."""
 import csv
 import io
+import json
 import logging
 from datetime import date, datetime
 
@@ -132,10 +133,10 @@ def _ball_slot(field):
             .replace("FIELD", field).replace("HIT_STYLE", _HIT_STYLE))
 
 
-def _draw_table(draws, inverse, joker, *, game=None, expansion=None):
+def _draw_table(draws, inverse, joker, *, game=None, expansion=None, history_hash=None, objective=None):
     from weakref import finalize
     from nicegui import run
-    from ui_prizes import WalkForwardPrizeHistoryLookup, walk_forward_prize_text
+    from ui_prizes import PrizeView, WalkForwardPrizeHistoryLookup, walk_forward_prize_text
 
     fields = [("date", "Extragere"), ("numbers", "Numere extrase"), ("witness", "Exemplu de variantă LR cu maximul de potriviri"),
               ("prize", "Câștig potențial brut"), ("ticket_hits", "Maxim pe o variantă LR"),
@@ -176,9 +177,29 @@ def _draw_table(draws, inverse, joker, *, game=None, expansion=None):
                ("joker_hit", "Bila in pool"), ("ticket_joker_hit", "Joker + >=1 pe varianta")] if joker else []),
             ("objective_hit", "Obiectiv atins"), ("any_prize", "Orice premiu"), ("selected_method", "Metoda"),
         ]
+        # Keep the original data columns first. Nested lists retain the physical
+        # ticket and zone order, including the bonus attached to each Joker zone.
+        export_cols.extend([
+            ("game", "Joc"), ("history_hash", "Amprenta istoricului"), ("row_number", "Rând în validare"),
+            ("official_id", "Identificator oficial"), ("draw_order", "Ordine oficială"),
+            ("supplementary", "Suplimentară"), ("objective", "Obiectiv"),
+            ("layout_id", "Identificator portofoliu"), ("tickets", "Bilete și zone LR (JSON)"),
+            ("paid_variants", "Variante plătite"), ("distinct_variants", "Variante distincte"),
+            ("price_bani", "Cost cu taxe (bani)"), ("winning_variants", "Variante premiate"),
+            ("prize_counts", "Variante pe categorie (JSON)"),
+            ("gross", "Câștig potențial brut sau stare"), ("prize_detail", "Detalii premiu"),
+            ("prize_source", "Sursă premiu"), ("error", "Motivul omiterii"),
+        ])
         writer.writerow([label for _, label in export_cols])
-        for idx in reversed(list(indices)):
-            d = draws[idx]
+        for idx in reversed(indices):
+            draw = draws[idx]
+            # Read the same in-memory official observation as the table. An
+            # export never starts network requests for off-screen draw dates.
+            view = lookup.view(draw) if lookup is not None else PrizeView()
+            prize = walk_forward_prize_text(game, draw, view, pending_text="Premiu oficial neîncărcat la export")
+            d = {**draw, "game": game, "history_hash": history_hash, "objective": objective,
+                 "row_number": idx + 1, "gross": prize.text, "prize_detail": prize.detail,
+                 "prize_source": prize.source_url}
             csv_row = []
             for key, _ in export_cols:
                 val = d.get(key)
@@ -188,6 +209,8 @@ def _draw_table(draws, inverse, joker, *, game=None, expansion=None):
                     csv_row.append(" ".join(map(str, val or ())))
                 elif key == "selected_method":
                     csv_row.append((val or {}).get("method", "") if isinstance(val, dict) else (val or ""))
+                elif key in ("tickets", "prize_counts"):
+                    csv_row.append("" if val is None else json.dumps(val, ensure_ascii=False, separators=(",", ":")))
                 elif isinstance(val, bool):
                     csv_row.append("Da" if val else "Nu")
                 else:
@@ -460,7 +483,8 @@ def _game_result(entry, *, comparison=None):
                      f"{comparison['both']} cu ambele configurații.").classes("text-body2")
         if draws := result.get("draws"):
             with ui.expansion(f"Extrageri și bilete verificate · {lr_layout_label(settings, result)}").classes("w-full min-w-0") as details:
-                _draw_table(draws, result["inverse"], bool(lot.bench_key_urna2), game=entry["game"], expansion=details)
+                _draw_table(draws, result["inverse"], bool(lot.bench_key_urna2), game=entry["game"],
+                            expansion=details, history_hash=result.get("history_hash"), objective=result.get("objective"))
 
 
 def lr_walk_forward_panel(scope_text, start=None, *, depth_control=None, on_replay_change=None,
