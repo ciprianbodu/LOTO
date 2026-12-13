@@ -22,8 +22,8 @@ def _five_hit_outcomes(zones):
 
 
 @pytest.mark.parametrize("budget,codes,price,four_hits,five_hits", [
-    (1785.50, [26, 35], 178050, 630148, 12311),
-    (2320.50, [26, 37], 230550, 763032, 15950),
+    (1785.50, [26, 35], 178050, 630256, 12311),
+    (2320.50, [26, 37], 230550, 763244, 15950),
 ])
 def test_both_540_objectives_consider_both_geometry_families(budget, codes, price, four_hits, five_hits):
     for objective in (lr_budget.FOUR_PLUS, lr_budget.ANY_PRIZE):
@@ -37,7 +37,7 @@ def test_both_540_objectives_consider_both_geometry_families(budget, codes, pric
 
 
 @pytest.mark.parametrize("objective,attained", [
-    (lr_budget.FOUR_PLUS, 1273204),
+    (lr_budget.FOUR_PLUS, 1273234),
     (lr_budget.ANY_PRIZE, 5615396),
 ])
 def test_649_compares_both_geometry_families_for_each_objective(objective, attained):

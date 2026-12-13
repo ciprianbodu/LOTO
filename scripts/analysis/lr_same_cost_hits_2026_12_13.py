@@ -33,6 +33,20 @@ CASES = {
     "joker": (407, 897),
 }
 
+# One case per distinct paid Auto layout improved over a0f2e04. These prices
+# are for the offline audit only. Production searches the live catalogue.
+REBALANCED_CASES = {
+    "6/49": (1072.50,),
+    "5/40": (
+        1780.50, 2215.50, 2305.50, 2440.50, 2490.50, 2590.50, 2605.50, 2810.50,
+        2850.50, 2955.50, 3675.50, 3915.50, 3990.50, 4025.50, 4650.50,
+    ),
+    "joker": (
+        358, 358.50, 365.50, 428.50, 435, 435.50, 442.50, 484, 491, 498, 526.50,
+        582, 582.50, 589.50, 1652.50,
+    ),
+}
+
 
 def direct_counts(lot, plan):
     """Independently intersect every possible pool subset with the terminal rows."""
@@ -72,11 +86,14 @@ def direct_counts(lot, plan):
                 joker_any=any_prize, joker_two=two_j)
 
 
-def replay(game, price, window):
+def replay(game, price, window, through=None):
     lot = require_lottery(game, "RO")
     plan, = recommend_games(price, FOUR_PLUS, game, single_scheme=True)
     profile = direct_counts(lot, plan)
     data = pd.read_csv(lot.csv)
+    if through is not None:
+        dates = pd.to_datetime(data["date"], format="%d-%m-%Y")
+        data = data.loc[dates <= through].reset_index(drop=True)
     if window:
         data = data.tail(window).reset_index(drop=True)
     report = validate_lr_walk_forward(
@@ -128,6 +145,8 @@ def compare(before_path, after_path):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rebalance", action="store_true", help="Audit the rebalanced layouts against a0f2e04")
+    parser.add_argument("--through", type=datetime.fromisoformat, help="Last included draw date (YYYY-MM-DD)")
     parser.add_argument("--window", type=int, default=0, help="Positive number of recent rows or 0 for the full archive")
     parser.add_argument("--compare", type=Path, nargs=2, metavar=("BEFORE", "AFTER"))
     args = parser.parse_args()
@@ -136,6 +155,7 @@ if __name__ == "__main__":
         sys.exit(0)
     if args.window < 0:
         parser.error("--window must be nonnegative")
-    for game, budgets in CASES.items():
+    cases = REBALANCED_CASES if args.rebalance else CASES
+    for game, budgets in cases.items():
         for budget in budgets:
-            print(json.dumps(replay(game, budget, args.window)), flush=True)
+            print(json.dumps(replay(game, budget, args.window, args.through)), flush=True)

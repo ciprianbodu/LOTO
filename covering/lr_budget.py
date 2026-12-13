@@ -6,6 +6,7 @@ from fractions import Fraction
 from functools import lru_cache
 from itertools import combinations, combinations_with_replacement
 from math import comb, gcd, isfinite
+from random import Random
 
 import numpy as np
 
@@ -276,11 +277,32 @@ def _zone_hits(size, rows):
     return hits
 
 
+_BLOCK_BITS = 12  # Two 4096-entry lookups for the standard 24-position portfolio.
+_BLOCK_MASK = (1 << _BLOCK_BITS) - 1
+
+
+@lru_cache(maxsize=256)
+def _projection_tables(pool):
+    """Map each block of union positions into the official zone's local order."""
+    masks = np.arange(1 << _BLOCK_BITS, dtype=np.uint32)
+    tables = []
+    for offset in range(0, max(pool), _BLOCK_BITS):
+        table = np.zeros_like(masks)
+        for index, position in enumerate(pool):
+            bit = position - 1 - offset
+            if 0 <= bit < _BLOCK_BITS:
+                table |= ((masks >> bit) & 1) << index
+        table.flags.writeable = False
+        tables.append(table)
+    return tuple(tables)
+
+
 def _local_masks(subsets, pool):
-    """Compress occupied bits into the zone's official position order."""
-    local = np.zeros_like(subsets)
-    for index, position in enumerate(pool):
-        local |= ((subsets >> (position - 1)) & 1) << index
+    """Reuse the projection across all intersection sizes of this placement."""
+    tables = _projection_tables(pool)
+    local = tables[0][subsets & _BLOCK_MASK]
+    for i, table in enumerate(tables[1:], 1):
+        local |= table[(subsets >> (i * _BLOCK_BITS)) & _BLOCK_MASK]
     return local
 
 
@@ -369,25 +391,68 @@ def _split_placements(sizes, room, pick):
             yield tuple(tuple(sorted(1 + (p - 1) * step % width for p in pool)) for pool in pools)
 
 
-def _split_groups(game_id, variants, first, slots, room):
+@lru_cache(maxsize=256)
+def _balanced_placements(sizes, room):
+    """Spread each zone over the least used positions, then limit pair overlaps.
+
+    The fixed tie breaks vary which positions become neighbours in an official
+    (sorted) zone. Neither the draw history nor the user's numbers enter here.
+    """
+    width = min(sum(sizes), room)
+    if max(sizes) > width:
+        return ()
+    if width == sum(sizes):
+        return (_build_pairwise_pools(sizes, width, 0)[1],)
+
+    placements = []
+    for seed in range(12):
+        rng = Random(seed)
+        order = sorted(range(len(sizes)), key=lambda i: -sizes[i])
+        if seed % 3 == 1:
+            rng.shuffle(order)
+        owners = [[] for _ in range(width)]
+        zones = [[] for _ in sizes]
+        for i in order:
+            shared = [0] * len(sizes)
+
+            def priority(pos):
+                overlap = sum(shared[other] ** 2 for other in owners[pos])
+                return len(owners[pos]), overlap, rng.random()
+
+            for _ in range(sizes[i]):
+                pos = min((p for p in range(width) if i not in owners[p]), key=priority)
+                zones[i].append(pos + 1)
+                for other in owners[pos]:
+                    shared[other] += 1
+                owners[pos].append(i)
+        placement = tuple(tuple(sorted(zone)) for zone in zones)
+        if placement not in placements:
+            placements.append(placement)
+    return tuple(placements)
+
+
+def _split_groups(game_id, variants, first, slots, position_limit):
     """Enumerate equal-size partitions into whole codes, ordered by catalogue code."""
     from covering.lr_schemes import complete_lr_schemes
 
     schemes = complete_lr_schemes(game_id)
     minimum = min(s.size for s in schemes)
-    # Each pool position belongs to at most two zones in this search.
-    last = min(slots, variants // minimum, 2 * room // min(s.n for s in schemes))
+    last = min(slots, variants // minimum)
+    if position_limit is not None:
+        last = min(last, position_limit // min(s.n for s in schemes))
     for count in range(first, last + 1):
         eligible = [s for s in schemes if s.size + (count - 1) * minimum <= variants]
         for group in combinations_with_replacement(eligible, count):
-            if sum(s.size for s in group) == variants and sum(s.n for s in group) <= 2 * room:
+            if sum(s.size for s in group) != variants:
+                continue
+            if position_limit is None or sum(s.n for s in group) <= position_limit:
                 yield group
 
 
 @catalog_cache(maxsize=256)
-def _split_across_free_zones(game_id, codes, pools, objective):
-    """Try more whole codes on the same slips, protecting the actual incumbent."""
-    from covering.lr_schemes import scheme_numerators
+def _same_price_improvement(game_id, codes, pools, objective, rebalance):
+    """Protect the exact incumbent profile at each stage of the search."""
+    from covering.lr_schemes import _joker_prize_counts, scheme_numerators
     from covering.lr_selection import resolve_lr_scheme
     from loto_enterprise.core.lotteries import require_lottery
 
@@ -396,13 +461,14 @@ def _split_across_free_zones(game_id, codes, pools, objective):
     slots = slips * lot.per_ticket
     if lot.geo.second:
         slots = min(slots, lot.geo.second.max_n)
-    # Pairs have already been compared in the budget catalogue.
-    first = max(3, len(codes) + 1)
+    # First use free zones as before. Then reconsider even full tickets, with
+    # exactly the same number of physical slips (and therefore the same fee).
+    first = max(2, (slips - 1) * lot.per_ticket + 1) if rebalance else max(3, len(codes) + 1)
     if first > slots:
         return None
     room = _portfolio_room(lot)
     variants = sum(resolve_lr_scheme(game_id, code).size for code in codes)
-    groups = list(_split_groups(game_id, variants, first, slots, room))
+    groups = list(_split_groups(game_id, variants, first, slots, None if rebalance else 2 * room))
     if not groups:
         return None
 
@@ -412,6 +478,7 @@ def _split_across_free_zones(game_id, codes, pools, objective):
     previous = base_any if bonus_objective else floor[threshold]
     best = None
     best_rank = ()
+    candidates = []
     for group in groups:
         # A union cannot exceed the sum of its individual numerators.
         upper = {t: sum(scheme_numerators(s)[t] for s in group) for t in floor}
@@ -419,11 +486,30 @@ def _split_across_free_zones(game_id, codes, pools, objective):
             continue
         if not bonus_objective and upper[threshold] <= previous:
             continue
+        if rebalance and upper[4] <= floor[4]:
+            continue
+        if lot.geo.second and sum(_joker_prize_counts(s)[2] for s in group) < base_two:
+            continue
+        candidates.append((upper[4], group))
+
+    if rebalance:
+        candidates.sort(key=lambda item: -item[0])
+    ranked_by_four = rebalance and threshold == 4 and not bonus_objective
+    for bound, group in candidates:
+        if ranked_by_four and best_rank and bound < best_rank[0]:
+            break
         candidate = tuple(s.code for s in group)
         sizes = tuple(s.n for s in group)
-        for placement in _split_placements(sizes, room, lot.pick_n):
+        placements = (
+            _balanced_placements(sizes, room)
+            if rebalance
+            else _split_placements(sizes, room, lot.pick_n)
+        )
+        for placement in placements:
             counts, any_prize, two, distinct = _exact_union_numerators(game_id, candidate, placement)
             if distinct != variants or any(counts[t] < floor[t] for t in floor):
+                continue
+            if rebalance and counts[4] <= floor[4]:
                 continue
             if lot.geo.second and (any_prize < base_any or two < base_two):
                 continue
@@ -437,15 +523,18 @@ def _split_across_free_zones(game_id, codes, pools, objective):
 
 
 def _expanded_plan(lot, plan, budget_bani, objective):
-    """Use empty physical ticket zones only when the exact paid profile improves."""
+    """Keep the original split as the floor for a second, less constrained search."""
     if plan["price_bani"] > budget_bani:
         return None
-    split = _split_across_free_zones(
-        lot.game_id, tuple(plan["codes"]), tuple(map(tuple, plan["example_pools"])), objective,
-    )
-    if split is None:
+    codes = tuple(plan["codes"])
+    pools = tuple(map(tuple, plan["example_pools"]))
+    split = _same_price_improvement(lot.game_id, codes, pools, objective, rebalance=False)
+    if split is not None:
+        codes, pools = split[:2]
+    best = _same_price_improvement(lot.game_id, codes, pools, objective, rebalance=True) or split
+    if best is None:
         return None
-    codes, pools, primary, jokers = split
+    codes, pools, primary, jokers = best
     return {
         **plan, "codes": list(codes), "example_pools": list(map(list, pools)), "attained": primary,
         **({"joker_numbers": list(jokers)} if jokers else {}),

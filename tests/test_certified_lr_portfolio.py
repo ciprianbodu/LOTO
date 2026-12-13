@@ -227,17 +227,17 @@ def test_official_layout_modes():
     [
         ("6/49", 350, [49, 57], 404541),
         ("6/49", 650, [49, 56], 404541),
-        ("6/49", 1100, [57, 59], 1273204),
+        ("6/49", 1100, [57, 59], 1273234),
         ("6/49", 1500, [56, 59], 1279792),
         ("5/40", 425, [15, 15, 25], 186200),
         ("5/40", 600, [18, 25], 246960),
         ("5/40", 900, [25, 26], 358050),
-        ("5/40", 3000, [35, 37], 919644),
+        ("5/40", 3000, [35, 37], 921271),
         ("joker", 171, [35, 35, 35, 35], 4516),
         ("joker", 225, [24, 35, 35, 35], 6089),
         ("joker", 300, [24, 24, 24], 8106),
         ("joker", 400, [14, 24, 45], 10296),
-        ("joker", 500, [13, 35, 35, 45], 12504),
+        ("joker", 500, [15, 15, 15, 45], 13445),
         ("joker", 1000, [12, 15], 23495),
         ("joker", 1200, [12, 23], 26895),
     ],
@@ -312,9 +312,9 @@ def test_joker_urna2_ranks_prioritize_larger_zones_and_survive_placement():
         ("joker", 125, [35, 35, 45]),
         ("joker", 171, [35, 35, 35, 35]),
         ("joker", 225, [35, 45, 45, 45, 45, 45]),
-        ("joker", 300, [34, 34, 34, 45, 45, 45]),
-        ("joker", 550, [13, 35, 35, 45, 45]),
-        ("joker", 1000, [12, 45, 45, 45]),
+        ("joker", 300, [34, 34, 35, 35, 35, 35]),
+        ("joker", 550, [24, 24, 24, 24, 24, 35]),
+        ("joker", 1000, [14, 15, 15, 23]),
     ],
 )
 def test_certified_portfolios_dominate_for_any_prize_without_threshold_regression(
@@ -379,18 +379,24 @@ def test_walk_forward_places_certified_any_prize_portfolios():
 
 
 def test_common_anchor_seven_zone_joker_and_exact_overlap_540_portfolios():
-    from covering.lr_budget import _exact_union_numerators, nearest_single_scheme
+    from covering.lr_budget import _best_certified_portfolio, _exact_union_numerators, nearest_single_scheme
     from covering.lr_schemes import _joker_prize_counts, scheme_numerators
     from loto_enterprise.core.lr_range_analysis import compare_budget_ranges
 
-    # 7-zone common-anchor Joker portfolio at 275 lei (width 24, 7 distinct Urna 2 balls)
+    # Compare against the original seven-zone catalogue layout, including bonus prizes.
     lot_j = require_lottery("joker", "RO")
     near_j, _ = nearest_single_scheme(lot_j, 27500)
     base_j = scheme_numerators(near_j)
     _, base_any, base_2j = _joker_prize_counts(near_j)
+    original = _best_certified_portfolio(lot_j, near_j, 27500, ANY_PRIZE)
+    assert original["codes"] == [34, 45, 45, 45, 45, 45, 45]
+    original_counts, original_any, original_two, _ = _exact_union_numerators(
+        "joker", tuple(original["codes"]), tuple(map(tuple, original["example_pools"]))
+    )
     plan_j, = recommend_games(275, ANY_PRIZE, "joker", single_scheme=True)
     assert plan_j["budget_mode"] == CERTIFIED_PORTFOLIO_MODE
-    assert _codes(plan_j) == [34, 45, 45, 45, 45, 45, 45]
+    assert _codes(plan_j) == [35, 35, 35, 35, 45, 45, 45]
+    assert plan_j["price_bani"] == original["price_bani"] == 27500
     assert scoring_width(plan_j) == 24
     assert plan_j["catalog_joker_slots"] == 7
     pools_j = tuple(tuple(z["numbers"]) for t in plan_j["tickets"] for z in t)
@@ -398,10 +404,12 @@ def test_common_anchor_seven_zone_joker_and_exact_overlap_540_portfolios():
     assert distinct_j == plan_j["variants"] == 39
     assert all(counts_j[t] >= base_j[t] for t in (3, 4, 5))
     assert j_2j >= base_2j and plan_j["attained"] == j_any > base_any
+    assert all(counts_j[t] >= original_counts[t] for t in (3, 4, 5))
+    assert j_any > original_any and j_2j >= original_two
 
-    # Exact-union 2-zone 5/40 portfolios at 3700 lei ([27, 46]) and 4850 lei ([17, 48])
+    # Both layouts now pack four zones on the same slip at the same price.
     lot_5 = require_lottery("5/40", "RO")
-    for amount, expected in ((3700, [27, 46]), (4850, [17, 48])):
+    for amount, expected in ((3700, [15, 17, 37, 37]), (4850, [16, 35, 37, 37])):
         near_5, _ = nearest_single_scheme(lot_5, amount * 100)
         base_5 = scheme_numerators(near_5)
         for obj in (FOUR_PLUS, ANY_PRIZE):
