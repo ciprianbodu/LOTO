@@ -19,13 +19,28 @@ ipoteza empirica; wheeling-ul optimizeaza acoperirea numerelor deja selectate.
 
 ## 2. Starea curenta
 
-Din 13.12.2026, în Auto, generatorul LR verifică și repartizarea aceluiași
-număr de variante în mai multe zone pe aceleași bilete. Compară fiecare
-propunere cu recomandarea inițială pentru suma introdusă. Prețul cu taxe
-și numărul variantelor rămân identice. Se acceptă numai creșterea strictă
-a obiectivului, fără pierderi la probabilitățile totale de la 3+ în sus,
-inclusiv la orice premiu și exact 2+J pentru Joker. Un pool mai larg poate
-schimba garanția condiționată. Alegerea manuală păstrează codul unic.
+În Auto, generatorul LR încearcă mai întâi să folosească zonele libere.
+Apoi compară și alte combinații de coduri întregi pe același număr de
+bilete fizice, inclusiv atunci când toate zonele sunt ocupate. La fiecare
+pas păstrează prețul cu taxe și numărul de variante distincte. Distribuie
+pozițiile cât mai uniform între zone și limitează suprapunerile dintre
+perechile de zone. O poziție poate aparține și la trei sau mai multe zone.
+
+A doua etapă cere o creștere strictă atât la 4+ pe aceeași variantă, cât
+și la obiectivul ales, față de rezultatul primei etape. Verifică prin
+numărare exactă toate pragurile de la 3 până la mărimea variantei, precum
+și orice premiu și exact 2+J la Joker. Dacă vreunul scade, păstrează
+soluția anterioară. Un pool mai larg poate schimba garanția condiționată.
+Alegerea manuală păstrează codul unic.
+
+[Verificarea pe variantele plătite](scripts/analysis/lr_same_cost_hits_2026_12_13.py)
+acceptă `--rebalance --through 2026-12-06` pentru cele 31 de configurații
+4+ îmbunătățite față de `a0f2e04`. Se rulează același script din ambele
+copii, cu directoare de lucru și cache-uri separate, apoi `--compare` pe
+cele două fișiere JSONL. Opțiunea `--window 600` repetă comparația pe
+ultimele 600 de extrageri. Istoricul intervine doar la verificarea
+rezultatelor acestei căutări, după alegerea pozițiilor.
+
 [Acoperire, costuri și comparații istorice](scripts/analysis/lr_same_cost_hits_2026_12_13.md)
 
 Din 26.11.2026, generatorul pe buget și validarea folosesc rafinarea pozițiilor în scheme LR întregi. La cost egal, verificarea din bilete a confirmat un câștig combinatoric în 8/42 de cazuri din grilă și 7/24 din generator. La Joker, numărul bilelor eligibile și atribuirea lor fiecărei zone fac parte din geometria certificatului. [Rezultate și comenzi de reproducere](scripts/analysis/lr_acoperire_certificata_2026_11_26.md)
