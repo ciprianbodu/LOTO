@@ -19,6 +19,15 @@ ipoteza empirica; wheeling-ul optimizeaza acoperirea numerelor deja selectate.
 
 ## 2. Starea curenta
 
+Din 13.12.2026, în Auto, generatorul LR verifică și repartizarea aceluiași
+număr de variante în mai multe zone pe aceleași bilete. Compară fiecare
+propunere cu recomandarea inițială pentru suma introdusă. Prețul cu taxe
+și numărul variantelor rămân identice. Se acceptă numai creșterea strictă
+a obiectivului, fără pierderi la probabilitățile totale de la 3+ în sus,
+inclusiv la orice premiu și exact 2+J pentru Joker. Un pool mai larg poate
+schimba garanția condiționată. Alegerea manuală păstrează codul unic.
+[Acoperire, costuri și comparații istorice](scripts/analysis/lr_same_cost_hits_2026_12_13.md)
+
 Din 26.11.2026, generatorul pe buget și validarea folosesc rafinarea pozițiilor în scheme LR întregi. La cost egal, verificarea din bilete a confirmat un câștig combinatoric în 8/42 de cazuri din grilă și 7/24 din generator. La Joker, numărul bilelor eligibile și atribuirea lor fiecărei zone fac parte din geometria certificatului. [Rezultate și comenzi de reproducere](scripts/analysis/lr_acoperire_certificata_2026_11_26.md)
 
 Registrul prospectiv păstrează observațiile sursei, inclusiv reconfirmările. O observație întârziată nu poate înlocui ultima confirmare acceptată. Când sursa revine la o combinație mai veche, registrul verifică ediția oficială sau consemnează conflictul pentru audit. Fiecare predicție are cel mult o evaluare activă pentru aceeași tragere.
