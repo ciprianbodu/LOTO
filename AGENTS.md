@@ -19,6 +19,38 @@ ipoteza empirica; wheeling-ul optimizeaza acoperirea numerelor deja selectate.
 
 ## 2. Starea curenta
 
+### 6/49 în Auto, când referința este codul 48
+
+Dacă suma introdusă acoperă 12 variante simple și taxele celor patru
+bilete, Auto compară exact pragurile 3+, 4+, 5+ și 6/6 cu cele 12
+variante din codul 48. Alege repartizarea simplă numai dacă pragul 4+
+crește și toate celelalte sunt cel puțin egale. La tariful curent, suma
+este 98 lei cu taxe. Modul manual păstrează schema LR unică.
+
+La „Generează recomandarea” pentru 6/49, această strategie se validează
+direct. La Re-Bench explicit sau la selecția tuturor jocurilor se evaluează
+și codul de referință. Biletele simple au propria simulare zilnică, inclusiv
+la salvarea în registrul prospectiv. Zona simplă are șase numere și niciun
+cod de schemă redusă. Registrul evaluează variantele efective la extragere.
+
+Scorul unui număr este frecvența celei mai frecvente perechi din care
+face parte. Se aplică departajarea canonică. Primele 23 de numere apar pe
+câte două variante, celelalte 26 pe câte una. Zonele unui bilet sunt
+disjuncte. Două variante de pe bilete diferite au cel mult un număr comun.
+Limita de două consecutive se aplică separat pe fiecare variantă simplă.
+
+Simularea compară frecvențele multiscală și perechile pe codul 48, apoi
+perechile pe cele patru bilete. Rezervă ultimele 30% din zile, actualizează
+clasamentul înainte de fiecare zi și folosește aceeași selecție la toate
+extragerile zilei. Fereastra de istoric respectă procentul ales și include
+integral ziua de la limită. Creșterea acoperirii rezultă din geometria
+variantelor. Avantajul predictiv al perechilor rămâne neconfirmat.
+
+Testele dedicate sunt în `tests/test_{diverse_649,pair_rank_649,diverse_forecast_649}.py`.
+Verificarea acoperirii enumeră toate cele 13.983.816 extrageri posibile.
+
+### Scheme reduse LR
+
 În Auto, generatorul LR încearcă mai întâi să folosească zonele libere.
 Apoi compară și alte combinații de coduri întregi pe același număr de
 bilete fizice, inclusiv atunci când toate zonele sunt ocupate. La fiecare
