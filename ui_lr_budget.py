@@ -12,6 +12,7 @@ import sqlite3
 
 from nicegui import run, ui
 
+from covering.diverse_649 import DIVERSE_MODE, coverage_counts
 from covering.lr_budget import (
     ANY_PRIZE, CERTIFIED_PORTFOLIO_MODE, DEFAULT_BUDGET_LEI, FOUR_PLUS, SINGLE_SCHEME_MODE, budget_in_bani,
     budget_in_lei, played_joker_slots, recommend_games, scheme_budget_bounds_bani, scoring_width,
@@ -20,6 +21,7 @@ from covering.lr_budget import (
 from covering.lr_pool_budget import positional_recipe
 from covering.lr_pool_ranking import LR_RESTRICTED_RANGE
 from covering.lr_refinement_status import merge_refinements, refinement_complete
+from loto_enterprise.core.diverse_forecast_649 import diverse_price, diversify_auto
 from loto_enterprise.core.lr_budget_forecast import playable_plan_order, recommend_playable_games
 from loto_enterprise.core.lr_played_portfolio import ticket_codes
 from loto_enterprise.core.lr_prospective import latest_validated_recommendations
@@ -150,7 +152,7 @@ def _ticket_rows(plan):
             "id": f"{ticket_number}-{zone}",
             "ticket": ticket_number,
             "zone": chr(ord("A") + zone),
-            "code": area["code"],
+            "code": area["code"] if area["code"] is not None else "Simplă",
             "pool": area["pool_size"],
             "numbers": ", ".join(map(str, area["numbers"])) or "—",
             "joker": area.get("joker") or "—",
@@ -158,6 +160,10 @@ def _ticket_rows(plan):
         for ticket_number, ticket in enumerate(plan["tickets"], start=1)
         for zone, area in enumerate(ticket)
     ]
+
+
+def _zone_label(area):
+    return "Variantă simplă" if area["code"] is None else f"Cod LR {area['code']}"
 
 
 def _format_ticket_slip_text(records, game_names) -> str:
@@ -169,7 +175,7 @@ def _format_ticket_slip_text(records, game_names) -> str:
         game_title = game_names.get(record["game"], record.get("game_name", record["game"]))
         header = f"=== {game_title} · {_recommended_codes(record['tickets'])} ==="
         paid = record.get("paid_variants", record.get("variants", (record.get("walk_forward") or {}).get("variants")))
-        if type(paid) is int:
+        if type(paid) is int and record["tickets"][0][0]["code"] is not None:
             header += f" · {count(paid, 'variante', 'variantă')}"
         if record.get("price_bani") is not None:
             header += f" · {_price(record['price_bani'])} cu taxă"
@@ -183,7 +189,7 @@ def _format_ticket_slip_text(records, game_names) -> str:
             for zone_idx, area in enumerate(ticket):
                 zone_letter = chr(ord("A") + zone_idx)
                 nums = ", ".join(map(str, area["numbers"]))
-                line = f"  Bilet {ticket_no} · Zona {zone_letter} · Cod LR {area['code']} ({area['pool_size']} numere): {nums}"
+                line = f"  Bilet {ticket_no} · Zona {zone_letter} · {_zone_label(area)} ({area['pool_size']} numere): {nums}"
                 if area.get("joker") is not None:
                     line += f" | Joker (Urna 2): {area['joker']}"
                 lines.append(line)
@@ -191,9 +197,23 @@ def _format_ticket_slip_text(records, game_names) -> str:
     return "\n".join(lines).strip()
 
 
+def _show_simple_slips(tickets):
+    with ui.element("div").classes("lr-simple-slips w-full"):
+        for number, ticket in enumerate(tickets, start=1):
+            with ui.card().props("flat bordered").classes("lr-simple-slip min-w-0"):
+                ui.label(f"Bilet {number}").classes("text-subtitle2 text-weight-bold")
+                for zone, area in zip("ABC", ticket, strict=True):
+                    with ui.element("div").classes("lr-simple-row").props(
+                            f'role="group" aria-label="Bilet {number} · Zona {zone} · Variantă simplă"'):
+                        ui.label(zone).classes("text-caption text-weight-bold")
+                        for ball in area["numbers"]:
+                            ui.label(str(ball)).classes("lr-pool-ball")
+
+
 def _show_recommended_pools(records, game_names):
+    heading = "Bilete recomandate" if any(r["tickets"][0][0]["code"] is None for r in records) else "Pool recomandat"
     with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-        ui.label("Pool recomandat").props('role="heading" aria-level="3"').classes(
+        ui.label(heading).props('role="heading" aria-level="3"').classes(
             "lr-pool-heading text-h6 text-weight-bold"
         )
         slip_text = _format_ticket_slip_text(records, game_names)
@@ -217,35 +237,40 @@ def _show_recommended_pools(records, game_names):
         title = f"{game_names[record['game']]} · {_recommended_codes(tickets)}"
         evidence = record.get("walk_forward") or {}
         paid = record.get("paid_variants", evidence.get("variants"))
-        if type(paid) is int:
+        simple = tickets[0][0]["code"] is None
+        if type(paid) is int and not simple:
             title += f" · {count(paid, 'variante', 'variantă')}"
         if price is not None:
             title += f" · {_price(price)} cu taxă"
         with ui.column().classes("w-full gap-1"):
             ui.label(title).classes("text-subtitle2 text-weight-bold")
             ui.label(draw).classes("text-caption")
-            multiple_zones = sum(map(len, tickets)) > 1
-            for number, ticket in enumerate(tickets, start=1):
-                for zone, area in enumerate(ticket):
-                    if multiple_zones:
-                        ui.label(f"Bilet {number} · Zona {chr(ord('A') + zone)} · Cod LR {area['code']}").classes(
-                            "text-caption"
-                        )
-                    with ui.row().classes("w-full flex-wrap items-center gap-2").props('role="group" aria-label="Numere principale"'):
-                        if record["game"] == "joker":
-                            ui.label("Urna 1").classes("text-caption")
-                        for ball in area["numbers"]:
-                            ui.label(str(ball)).classes("lr-pool-ball")
-                    if joker := area.get("joker"):
-                        with ui.row().classes("items-center gap-2").props('role="group" aria-label="Urna 2 pe bilet"'):
-                            ui.label("Urna 2 · pe bilet").classes("text-caption")
-                            ui.label(str(joker)).classes("lr-pool-ball")
+            if simple:
+                _show_simple_slips(tickets)
+            else:
+                multiple_zones = sum(map(len, tickets)) > 1
+                for number, ticket in enumerate(tickets, start=1):
+                    for zone, area in enumerate(ticket):
+                        if multiple_zones:
+                            ui.label(f"Bilet {number} · Zona {chr(ord('A') + zone)} · {_zone_label(area)}").classes(
+                                "text-caption"
+                            )
+                        with ui.row().classes("w-full flex-wrap items-center gap-2").props('role="group" aria-label="Numere principale"'):
+                            if record["game"] == "joker":
+                                ui.label("Urna 1").classes("text-caption")
+                            for ball in area["numbers"]:
+                                ui.label(str(ball)).classes("lr-pool-ball")
+                        if joker := area.get("joker"):
+                            with ui.row().classes("items-center gap-2").props('role="group" aria-label="Urna 2 pe bilet"'):
+                                ui.label("Urna 2 · pe bilet").classes("text-caption")
+                                ui.label(str(joker)).classes("lr-pool-ball")
             summary = evidence.get("summary") or {}
             if summary.get("evaluated") and "ticket_4plus" in summary:
                 period = f"{_date_label(summary['first_date'])} – {_date_label(summary['last_date'])}"
                 ui.label(f"Istoricul acestei recomandări · {period}").classes("text-caption")
-                ui.label("Extrageri cu potriviri pe aceeași variantă LR · "
-                         + _ticket_hit_counts(summary, record["game"], 4)).classes("text-body2 text-weight-bold")
+                label = "pe aceeași variantă simplă" if simple else "pe aceeași variantă LR"
+                ui.label(f"Extrageri cu potriviri {label} · "
+                         + _ticket_hit_counts(summary, record["game"], 3 if simple else 4)).classes("text-body2 text-weight-bold")
                 wins = summary.get("paid_winning_variants")
                 lower, upper = summary.get("paid_winning_variants_min"), summary.get("paid_winning_variants_max")
                 if wins is None and lower is not None and upper is not None:
@@ -255,11 +280,15 @@ def _show_recommended_pools(records, game_names):
 
 
 def _show_ticket_numbers(plan, rows):
-    ui.label("Pool recomandat").props('role="heading" aria-level="3"').classes("lr-pool-heading text-subtitle2 text-weight-bold")
+    simple = plan.get("budget_mode") == DIVERSE_MODE
+    title = "Variante simple · câte trei pe bilet" if simple else "Pool recomandat"
+    ui.label(title).props('role="heading" aria-level="3"').classes("lr-pool-heading text-subtitle2 text-weight-bold")
     fields = [
         ("ticket", "Bilet"), ("zone", "Zonă"), ("code", "Cod LR"),
         ("pool", "Pool"), ("numbers", "Numere de jucat"),
     ]
+    if simple:
+        fields = [field for field in fields if field[0] not in ("code", "pool")]
     if plan["game"] == "joker":
         fields.append(("joker", "Bila Joker"))
     _responsive_table(
@@ -268,9 +297,43 @@ def _show_ticket_numbers(plan, rows):
     ).classes("lr-ticket-table")
 
 
+def _diverse_details(plan):
+    evidence = plan["walk_forward"]
+    summary = evidence["summary"]
+    period = f"{_date_label(summary['first_date'])} – {_date_label(summary['last_date'])}"
+    ui.label(
+        "Cele 49 de numere apar pe patru bilete. Primele 23 din clasamentul perechilor apar de două ori. "
+        "Două variante au cel mult un număr comun. Completează zonele A, B și C fără cod redus."
+    ).classes("text-body2")
+    counts = coverage_counts()
+    ui.label("Șanse teoretice pe cel puțin o variantă · " + " · ".join(
+        f"{k}+ {_percent(sum(counts[k:]), plan['denominator'])}" for k in range(3, 7)
+    )).classes("text-caption")
+    leaders = plan["forecast"]["selection"]["leaders"]
+    ui.label("Perechi frecvente · " + " · ".join(f"{a}–{b} ({n})" for a, b, n in leaders)).classes("text-body2")
+    ui.label(
+        f"Simulare pe {summary['evaluated']} extrageri · {period}. "
+        "Pentru fiecare zi am folosit doar extragerile din zilele anterioare."
+    ).classes("text-subtitle2")
+    methods = (("multiscale_48", "Frecvențe · cod 48"), ("pairs_48", "Perechi · cod 48"),
+               ("pairs_simple", "Perechi · 4 bilete simple"))
+    fields = [("method", "Selecție"), ("exactly_one", "Exact 1")] + [
+        (f"ticket_{k}plus", f"{k}+") for k in range(3, 7)
+    ]
+    _responsive_table(fields, [{"method": title, **evidence["comparison"][key]} for key, title in methods],
+                      row_key="method", label="Potriviri pe cea mai bună variantă la 6/49")
+    ui.label("Valorile reprezintă extrageri după cel mai bun rezultat pe o singură variantă. "
+             "Frecvența perechilor nu garantează un avantaj la extragerile viitoare.").classes("text-caption")
+
+
 def _ticket_details(plan, *, expanded=False, displayed_rows=None):
     rows = _ticket_rows(plan) if displayed_rows is None else displayed_rows
     with ui.expansion(f"Bilete · {plan['game_name']}", value=expanded).classes("w-full min-w-0"):
+        if plan.get("budget_mode") == DIVERSE_MODE:
+            if displayed_rows is None:
+                _show_ticket_numbers(plan, rows)
+            _diverse_details(plan)
+            return
         if plan.get("budget_mode") == CERTIFIED_PORTFOLIO_MODE:
             target_note = (
                 "iar șansa de premiu este mai mare"
@@ -393,6 +456,9 @@ def _recommended_codes(tickets):
     )
     labels = []
     for (code, pool_size), zones in codes.items():
+        if code is None:
+            labels.append(count(len(tickets), "bilete", "bilet") + " · " + count(zones, "variante simple", "variantă simplă"))
+            continue
         label = f"Cod {code} · {count(pool_size, 'numere')} în pool"
         labels.append(f"{zones} × {label}" if zones > 1 else label)
     return " + ".join(labels)
@@ -414,7 +480,7 @@ def _render_recommendations(records, budget_lei, objective):
         return
     first = records[0]
     rows = _ticket_rows(first)
-    official = selects_official_layout(first.get("budget_mode"))
+    official = first.get("budget_mode") == DIVERSE_MODE or selects_official_layout(first.get("budget_mode"))
     with ui.card().props("flat bordered").classes("w-full border-l-4 border-positive gap-1"):
         with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
             ui.label(f"Sugestie pentru {lei_text(budget_lei)} · {first['game_name']}").classes("text-h6 text-weight-bold")
@@ -475,7 +541,7 @@ def _render_recommendations(records, budget_lei, objective):
     for plan in records:
         upper = plan["upper"]
         playable = bool(plan["tickets"])
-        plan_official = selects_official_layout(plan.get("budget_mode"))
+        plan_official = plan.get("budget_mode") == DIVERSE_MODE or selects_official_layout(plan.get("budget_mode"))
         rows.append({
             "difference": _budget_difference(plan) if plan_official and playable else "—",
             "game": plan["game_name"],
@@ -489,6 +555,8 @@ def _render_recommendations(records, budget_lei, objective):
             ),
         })
     if len(records) > 1:
+        if any(plan.get("budget_mode") == DIVERSE_MODE for plan in records):
+            fields[1] = ("codes", "Tipul variantelor")
         _responsive_table(fields, rows, row_key="game", label="Compararea jocurilor pentru suma aleasă")
     elif not official and rows[0]["bound"] != "—":
         ui.label(f"Demonstrația pentru acest buget · {rows[0]['bound']}").classes("text-caption")
@@ -859,6 +927,7 @@ def lr_recommendation_progress(state, rebench_progress, walk_forward_progress):
         "rebench": "Etapa 1 din 3 · Re-Bench",
         "validation": "Etapa 2 din 3 · Validare walk-forward",
         "ticket": "Etapa 3 din 3 · Generare bilet",
+        "pairs": "6/49 · Verificarea perechilor și a variantelor simple",
     }
     with ui.column().classes("w-full gap-1").props('id="lr-recommendation-progress"') as panel:
         with ui.row().classes("w-full items-baseline justify-between"):
@@ -933,6 +1002,16 @@ def lr_budget_panel(
             color: #bbf7d0; background-color: #14532d;
             border-color: rgba(134, 239, 172, 0.32);
         }
+        .lr-simple-slips {
+            display: grid; gap: .75rem;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 17.5rem), 1fr));
+        }
+        .lr-simple-slip { padding: .8rem; gap: .45rem; }
+        .lr-simple-row {
+            display: grid; grid-template-columns: 1.1rem repeat(6, minmax(0, 1fr));
+            align-items: center; gap: .3rem; width: 100%; max-width: 22rem;
+        }
+        .lr-simple-row .lr-pool-ball { min-width: 0; padding: .28rem 0; font-size: 1rem; }
         .lr-ticket-table .lr-ticket-numbers span:last-child {
             color: #166534; font-weight: 700; font-variant-numeric: tabular-nums;
         }
@@ -992,11 +1071,13 @@ def lr_budget_panel(
             )
             manual_hint.bind_visibility_from(auto_options, "value", backward=lambda enabled: not enabled)
             ui.label(
-                "Cu Auto poți primi mai multe scheme LR pe același joc. Auto le combină când încap în suma "
+                "La 6/49, când codul de referință este 48 și suma acoperă patru bilete, "
+                "Auto repartizează cele 12 variante simple după frecvența perechilor. "
+                "Pentru celelalte scheme, Auto combină codurile LR când încap în suma "
                 "introdusă și cresc șansa de 4+ față de codul unic. În celelalte cazuri alege codul unic "
                 "cel mai apropiat ca preț, care poate depăși suma."
             ).classes("text-body2")
-            ui.label("La generare, Auto alege separat pentru fiecare joc dacă folosește metoda inversă, "
+            ui.label("Pentru schemele reduse, Auto alege separat pentru fiecare joc dacă folosește metoda inversă, "
                      f"pool-ul {LR_RESTRICTED_BASE} și Fixed Share.").classes("text-caption")
             if on_budget_plan is not None:
                 layout_preview = ui.label().classes("whitespace-pre-line text-subtitle2 text-weight-bold").props(
@@ -1028,8 +1109,8 @@ def lr_budget_panel(
             auto_controls = ui.column().classes("w-full gap-1")
             auto_controls.set_visibility(False)
             manual_controls.bind_visibility_from(auto_controls, "visible", backward=lambda showing: not showing)
-        ui.label("Pool-ul principal permite perechi consecutive. Dacă un număr ar forma o serie de trei, "
-                 "generatorul trece la următorul din clasament.").classes("text-caption")
+        ui.label("Sunt permise câte două numere consecutive. Limita se aplică în pool la schemele reduse "
+                 "și separat pe fiecare variantă simplă.").classes("text-caption")
 
         with ui.column().classes("w-full gap-1 border-l-4 border-primary pl-3"):
             low, high = LR_RESTRICTED_RANGE
@@ -1048,8 +1129,8 @@ def lr_budget_panel(
                     game, "value", backward=lambda selected, game_id=lot.game_id: selected in ("all", game_id),
                 )
         if on_request_recommendation is not None:
-            ui.label("Butonul verifică Re-Bench pentru jocul și setările alese, apoi rulează validarea "
-                     "walk-forward. Un Re-Bench compatibil cu istoricul actual se reutilizează.").classes("text-caption")
+            ui.label("Pentru schemele reduse, butonul verifică Re-Bench și rulează validarea walk-forward. "
+                     "Variantele simple 6/49 se verifică direct pe istoricul încărcat.").classes("text-caption")
         generate = ui.button(
             "Generează recomandarea", icon="confirmation_number", color="positive",
         ).props("no-caps aria-busy=false").classes("w-full sm:w-auto sm:ml-auto")
@@ -1107,8 +1188,12 @@ def lr_budget_panel(
                 applied_budget = key
                 on_budget_plan(plans)
                 if auto_enabled:
-                    lines = [f"Scheme LR propuse pentru {lei_text(settings[0])}"]
+                    lines = [f"Bilete propuse pentru {lei_text(settings[0])}"]
                     for plan in plans:
+                        if (price := diverse_price(plan)) is not None:
+                            lines.append(f"{plan['game_name']} · 4 bilete × 3 variante simple · {_price(price)} "
+                                         f"cu taxe · referință cod 48 la {_price(plan['price_bani'])}")
+                            continue
                         lines.append(f"{plan['game_name']} · {_recommended_codes(plan['tickets'])} · "
                                      f"{_price(plan['price_bani'])} cu taxă")
                     layout_preview.set_text("\n".join(lines))
@@ -1126,12 +1211,17 @@ def lr_budget_panel(
                 auto_controls.set_visibility(False)
                 auto_controls.clear()
 
-        def display_auto_results(jobs):
+        def display_auto_results(jobs, plans):
             if auto_options is None or not auto_options.value or auto_controls.is_deleted:
                 return
             auto_controls.clear()
+            simple = {plan["game"] for plan in plans if plan.get("budget_mode") == DIVERSE_MODE}
             with auto_controls:
                 for game_id, _, config in jobs:
+                    if game_id in simple:
+                        ui.label(f"{game_options[game_id]} · Perechi și 12 variante simple pe patru bilete. "
+                                 "Codul 48 a fost folosit pentru comparație.").classes("text-body2")
+                        continue
                     with ui.row().classes("w-full flex-wrap items-center gap-x-4 gap-y-1"):
                         ui.label(game_options[game_id]).classes("text-body2 text-weight-bold")
                         for label, selected in (
@@ -1430,7 +1520,7 @@ def lr_budget_panel(
             registration = registration_settings()
             await calculate()
 
-        async def generate_after_rebench(jobs, still_current, profiles, validation_results=None):
+        async def generate_after_rebench(jobs, still_current, profiles, validation_results=None, *, simple_reference=None):
             nonlocal revision, automatic_scope, registration, cached_analysis, displayed, waiting_for_choice
             nonlocal validated_settings
             if not jobs or automatic_scope is not None or not still_current():
@@ -1451,14 +1541,26 @@ def lr_budget_panel(
                 await preview_idle.wait()
                 if not still_current():
                     return False
-                plans, inputs = await run.io_bound(_generate_rebench_tickets, jobs, profiles)
+                expected_games = set(profiles)
+                if simple_reference is None:
+                    plans, inputs = await run.io_bound(_generate_rebench_tickets, jobs, profiles)
+                else:
+                    (game_id, source, config), = jobs
+                    if (game_id != "6/49" or "auto_options" not in config or diverse_price(simple_reference) is None
+                            or simple_reference["budget_bani"] != budget_in_bani(config["budget_lei"])):
+                        raise ValueError("Repartizarea simplă nu corespunde selecției Auto.")
+                    expected_games = {game_id}
+                    inputs = {"histories": {game_id: source}, "lookback": config["lookback"], "hit_target": 4}
+                    plans = await run.io_bound(diversify_auto, [simple_reference], inputs)
+                    if plans is None:
+                        raise RuntimeError("Validarea variantelor simple a fost întreruptă.")
                 if not still_current():
                     return False
                 ready = ({plan["game"] for plan in plans if plan.get("tickets") and not plan.get("forecast_error")
-                          and refinement_complete(plan)} == set(profiles))
+                          and refinement_complete(plan)} == expected_games)
                 registered, errors = [], {}
                 if ready:
-                    if validation_results is not None or on_request_recommendation is not None:
+                    if simple_reference is None and (validation_results is not None or on_request_recommendation is not None):
                         if not validation_results or set(validation_results) != set(profiles):
                             raise ValueError("Lipsește validarea pentru unul dintre jocurile selectate.")
                         configs = {game: config for game, _, config in jobs}
@@ -1468,14 +1570,21 @@ def lr_budget_panel(
                             plan["walk_forward"] = _ticket_validation(
                                 plan, validation_results[game], auto_job=config if config.get("auto_options_result") else None,
                             )
+                        if (configs.get("6/49", {}).get("auto_options_result") is not None
+                                and any(diverse_price(plan) is not None for plan in plans)):
+                            plans = await run.io_bound(diversify_auto, plans, inputs)
+                            if not still_current():
+                                return False
+                            if plans is None:
+                                raise RuntimeError("Validarea variantelor simple a fost întreruptă.")
                     if not await run.io_bound(_same_rebench_histories, forecast_inputs, inputs["histories"]):
-                        raise ValueError("Istoricul disponibil s-a schimbat după Re-Bench.")
+                        raise ValueError("Istoricul disponibil s-a schimbat în timpul validării.")
                     if not still_current():
                         return False
                     registered, errors = await run.io_bound(_register_live_plans, plans, inputs)
                 if not still_current():
                     return False
-                confirmed = ready and not errors and {entry["game"] for entry in registered} == set(profiles)
+                confirmed = ready and not errors and {entry["game"] for entry in registered} == expected_games
                 if confirmed and recommendation_state is not None:
                     plans_by_game = {plan["game"]: plan for plan in plans}
                     pools = [
@@ -1492,7 +1601,7 @@ def lr_budget_panel(
                         display(plans, settings["budget_lei"], settings["objective"], registered, errors,
                                 confirmed=confirmed and on_request_recommendation is not None)
                         if confirmed:
-                            display_auto_results(jobs)
+                            display_auto_results(jobs, plans)
                             if on_request_recommendation is not None:
                                 validated_settings = registration_settings(), still_current, inputs["histories"]
                     elif ready:

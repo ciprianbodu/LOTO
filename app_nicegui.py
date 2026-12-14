@@ -4421,6 +4421,24 @@ async def _run_selected_rebench(choices, amount, on_scoped, *, generate_ticket=N
                 stopped()
                 return
             jobs = _lr_rebench_jobs(selection, amount, sync_pool=True, plans=plans)
+            # The simple 6/49 strategy has its own day-by-day replay. A normal
+            # generation needs no benchmarks for settings it does not use.
+            # Explicit Re-Bench requests still evaluate the reference code.
+            if reuse_saved and not general and len(plans) == 1 and plans[0]["game"] == "6/49":
+                from loto_enterprise.core.diverse_forecast_649 import diverse_price
+
+                if diverse_price(plans[0]) is not None:
+                    STATE["_lr_ticket_flow_stage"] = "pairs"
+                    STATE["_lr_ticket_flow_status"] = "Se compară pe aceleași extrageri codul 48 și variantele simple."
+                    generated = await generate_ticket(jobs, current, {}, simple_reference=plans[0])
+                    if not current():
+                        stopped()
+                    elif generated:
+                        STATE["_lr_ticket_flow_stage"] = "done"
+                        STATE["_lr_ticket_flow_status"] = "Cele patru bilete și simularea au fost înregistrate."
+                    else:
+                        STATE["_lr_ticket_flow_status"] = "Biletele simple nu au fost înregistrate. Verifică rezultatul."
+                    return
         else:
             jobs = _lr_rebench_jobs(selection, amount, sync_pool=True)
         if general:

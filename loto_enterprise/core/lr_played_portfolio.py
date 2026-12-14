@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 
+from covering.diverse_649 import DIVERSE_MODE, simple_tickets
 from covering.lr_budget import nearest_single_scheme, single_scheme_mode
 from covering.lr_portfolio import FEE_BANI
 from covering.lr_schemes import scheme_tickets
@@ -64,6 +65,14 @@ class PlayedPortfolio:
 
 def expand_plan(plan):
     lot = require_lottery(plan["game"], "RO")
+    simple = plan.get("budget_mode") == DIVERSE_MODE
+    if simple:
+        forecast = plan.get("forecast") or {}
+        if (lot.game_id != "6/49" or plan.get("variants") != 12
+                or forecast.get("pool") != list(range(1, 50))
+                or plan["tickets"] != simple_tickets(forecast.get("ranking", ()))
+                or "budget_bani" not in plan or "price_bani" not in plan):
+            raise ValueError("Cele patru bilete simple nu corespund repartizării 6/49.")
     variants = Counter()
     pool = set()
     for ticket in plan["tickets"]:
@@ -71,6 +80,12 @@ def expand_plan(plan):
             raise ValueError("Număr de zone incompatibil cu biletul oficial.")
         for zone in ticket:
             numbers = tuple(zone["numbers"])
+            if simple:
+                if any(type(n) is not int for n in numbers):
+                    raise ValueError("Numerele variantei simple trebuie să fie întregi.")
+                pool.update(numbers)
+                variants[numbers, None] += 1
+                continue
             scheme = resolve_lr_scheme(lot.geometry, zone["code"], len(numbers))
             if tuple(sorted(set(numbers))) != numbers or not all(1 <= n <= lot.max_n for n in numbers):
                 raise ValueError("Numerele zonei LR trebuie să fie eligibile și în ordine crescătoare.")
@@ -86,7 +101,7 @@ def expand_plan(plan):
         raise ValueError("Portofoliul nu conține variante jucabile.")
     paid = variants.total()
     price = paid * round(lot.price * 100) + len(plan["tickets"]) * FEE_BANI
-    if single_scheme_mode(plan.get("budget_mode")):
+    if not simple and single_scheme_mode(plan.get("budget_mode")):
         expected, expected_price = nearest_single_scheme(lot, plan["budget_bani"])
         tickets = plan["tickets"]
         if (len(tickets) != 1 or len(tickets[0]) != 1 or tickets[0][0]["code"] != expected.code
