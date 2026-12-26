@@ -473,7 +473,15 @@ def _wheel_sig(
             # `tg1`: la egalitate de bilete, greedy-ul care domină designul
             # (union34 trece și el prin wheel_lajolla).
             refined = _refined_cover_suffix(method, int(pool_size), game_type, g)
-            return f"{method}|{geometry}|cd{design_sig}|rt1|hp1|tg1{refined}"
+            hh_ext = (
+                "|hh19"
+                if 17 <= int(pool_size) <= 19
+                and design_guarantee == 4
+                and int(_WF_PICK.get(game_type) or 6) == 5
+                and _WF_DRAW_UNIVERSE.get(game_type, (0, 0))[0] == 6
+                else ""
+            )
+            return f"{method}|{geometry}|cd{design_sig}|rt1|hp1|tg1{refined}{hh_ext}"
         if method == "hitcover":
             # Designul complet când încape în buget (`bf1`); altfel, peste 64 de
             # bilete, căutarea exactă pe șanse din `covering.budget_climb` (`bc1`).
@@ -481,7 +489,15 @@ def _wheel_sig(
             if budget_buys_complete_design(int(pool_size), pick, g, cap):
                 design_sig = covering_design_source_signature(int(pool_size), pick, g)
                 refined = _refined_cover_suffix("lajolla", int(pool_size), game_type, g)
-                return f"lajolla|{geometry}|cd{design_sig}|rt1|hp1|tg1|bf1{refined}"
+                hh_ext = (
+                    "|hh19"
+                    if 17 <= int(pool_size) <= 19
+                    and g == 4
+                    and pick == 5
+                    and _WF_DRAW_UNIVERSE.get(game_type, (0, 0))[0] == 6
+                    else ""
+                )
+                return f"lajolla|{geometry}|cd{design_sig}|rt1|hp1|tg1|bf1{refined}{hh_ext}"
             # `lg2:<amprenta>`: garanția egală cu biletul primește biletele
             # certificate ale unei garanții mai mici (`covering.guarantee_portfolio`);
             # amprenta poartă semnăturile acelor candidați (fișierele C, R, H).

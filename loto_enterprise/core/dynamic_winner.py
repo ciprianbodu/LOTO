@@ -25,8 +25,9 @@ from loto_enterprise.core.score_validation import SCORE_VARIANCE_EPSILON
 
 logger = logging.getLogger(__name__)
 
-DYNAMIC_VERSION = "dynamic-lr-v7-ticket-4plus-tie5"
+DYNAMIC_VERSION = "dynamic-lr-v8-ticket-4plus-tie5-sparse-pool4"
 TICKET_HIT_TARGET = 4
+SPARSE_TIE_MAX_HITS = 2
 WARMUP_DRAWS = 250
 WINDOW_DAYS = 104
 MIN_DAYS = 26
@@ -75,16 +76,26 @@ def _score_rows(candidates, history, bounds, universe, reported):
     return _method_rows(history, bounds, universe, reported, candidates, call_method)
 
 
-def _winner(totals, days, thresholds):
+def _winner(totals, days, thresholds, pool_4plus=None):
     if days < MIN_DAYS:
         return 0, "insufficient_history"
     # A draw counts once when at least one official variant has four hits;
     # exact 4+ ties on the causal window break by higher-tier hits (5+, 6+),
-    # then declaration order.
+    # then (when 4+ counts in the window are sparse: 1..2) by causal pool 4+
+    # hits, then declaration order.
     idx = thresholds.index(TICKET_HIT_TARGET)
+    use_pool_tie = (
+        pool_4plus is not None
+        and len(totals) > 1
+        and 1 <= int(totals[:-1, idx].max()) <= SPARSE_TIE_MAX_HITS
+    )
     best = max(
         range(len(totals) - 1),
-        key=lambda i: (*tuple(int(totals[i, k]) for k in range(idx, len(thresholds))), -i),
+        key=lambda i: (
+            *tuple(int(totals[i, k]) for k in range(idx, len(thresholds))),
+            int(pool_4plus[i]) if use_pool_tie else 0,
+            -i,
+        ),
     )
     if totals[best, idx] <= totals[-1, idx]:
         return 0, "no_gain_over_random"
@@ -262,6 +273,7 @@ def _forecast_origins(
 
     bank_size = len(candidates)
     totals = np.zeros((bank_size + 1, len(thresholds)), dtype=np.int64)
+    pool_4plus_totals = np.zeros(bank_size + 1, dtype=np.int64)
     recent_days = deque()
     evaluation_days = np.flatnonzero(recorded)
     day_indices = dict(
@@ -285,15 +297,20 @@ def _forecast_origins(
         first = max(0, previous_days - WINDOW_DAYS)
         n_days = previous_days - first
         while recent_days and recent_days[0][0] < first:
-            _, expired = recent_days.popleft()
+            _, expired, expired_p4 = recent_days.popleft()
             totals -= expired
+            pool_4plus_totals -= expired_p4
         scores = unavailable = None
         if start in day_indices or (start in wanted and n_days >= MIN_DAYS):
             scores, unavailable = score_rows(
                 matrix[:start], bounds[:start], universe, reported
             )
         if start in wanted:
-            selected, reason = select_winner(totals, n_days, thresholds)
+            selected, reason = (
+                select_winner(totals, n_days, thresholds, pool_4plus_totals)
+                if select_winner is _winner and ticket_hits is not None
+                else select_winner(totals, n_days, thresholds)
+            )
             chosen = selected
             if unavailable is not None and unavailable[selected] and selected != 0:
                 chosen, reason = 0, "unusable_current_scores"
@@ -334,16 +351,20 @@ def _forecast_origins(
             )
             columns = pools.astype(np.intp) - 1
             daily = np.zeros_like(totals)
+            daily_p4 = np.zeros_like(pool_4plus_totals)
             for draw in indicators[start : ends[day]]:
                 matches = draw[columns]
+                pool_hits = matches.sum(axis=1)
                 hits = (
-                    matches.sum(axis=1)
+                    pool_hits
                     if ticket_hits is None
                     else ticket_hits(matches)
                 )
                 daily += hits[:, None] >= thresholds
-            recent_days.append((day, daily))
+                daily_p4 += pool_hits >= TICKET_HIT_TARGET
+            recent_days.append((day, daily, daily_p4))
             totals += daily
+            pool_4plus_totals += daily_p4
     return results
 
 

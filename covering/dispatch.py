@@ -7,8 +7,8 @@ from functools import lru_cache
 
 from budget_cover import wheel_hitcover, wheel_maxcover
 from covering.anneal_hits import MAX_TICKETS as ANNEAL_MAX_TICKETS
-from covering.anneal_hits import improve_ticket_chances
-from covering.budget_climb import MIN_TICKETS, improve_budget_hits
+from covering.anneal_hits import improve_ticket_chances, polish_ticket_chances
+from covering.budget_climb import MIN_TICKETS, improve_budget_hits, polish_budget_hits
 from covering.budget_designs import improve_with_budget_design
 from covering.guarantee_portfolio import applies as _portfolio_applies
 from covering.guarantee_portfolio import improve_with_lower_guarantees
@@ -216,12 +216,32 @@ def generate_wheel(
         len(pool), pick, guarantee, max_variants, condition, draw_n, max_num, method
     ):
         draws = int(pick) if draw_n is None else int(draw_n)
+        ordered = _sorted_pool(pool, scores)
         improved, audit = improve_hit_profile(
-            _sorted_pool(pool, scores), wheel, draw_n=draws
+            ordered, wheel, draw_n=draws
         )
         if audit["applied"]:
             wheel = _order_by_scores(improved, scores) if scores else improved
             cov = _coverage_pct(wheel, pool, guarantee)
+        from covering.lr_schemes import padded_lr_signature
+
+        if (
+            max_num
+            and int(guarantee) < int(pick)
+            and cov < 100.0
+            and not padded_lr_signature(len(ordered), int(pick), len(wheel))
+        ):
+            if len(wheel) <= ANNEAL_MAX_TICKETS:
+                polished, p_audit = polish_ticket_chances(
+                    ordered, wheel, int(guarantee), draws, int(max_num)
+                )
+            else:
+                polished, p_audit = polish_budget_hits(
+                    ordered, wheel, int(guarantee), draws, int(max_num)
+                )
+            if p_audit["applied"]:
+                wheel = _order_by_scores(polished, scores) if scores else polished
+                cov = _coverage_pct(wheel, pool, guarantee)
     return wheel, cov
 
 

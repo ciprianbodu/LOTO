@@ -510,10 +510,18 @@ def _refine_capped_cover(v, pick, guarantee, cap, tickets, *, uncapped: bool = F
         if _dominates_bounded_profile(v, pick, guarantee, inc_prof, prof1):
             incumbent, inc_prof = stage1, prof1
     stage2 = _refine_higher_targets_exact(v, pick, guarantee, cap, incumbent)
+    stage2_moved = False
     if stage2 != incumbent:
         prof2 = _bounded_hit_profile(v, stage2, limit)
         if _dominates_bounded_profile(v, pick, guarantee, inc_prof, prof2):
-            incumbent = stage2
+            incumbent, inc_prof = stage2, prof2
+            stage2_moved = True
+    if not uncapped and not stage2_moved and incumbent != baseline:
+        stage2_alt = _refine_higher_targets_exact(v, pick, guarantee, cap, baseline)
+        if stage2_alt != baseline and stage2_alt != incumbent:
+            prof2_alt = _bounded_hit_profile(v, stage2_alt, limit)
+            if _dominates_bounded_profile(v, pick, guarantee, inc_prof, prof2_alt):
+                incumbent = stage2_alt
     return incumbent
 
 

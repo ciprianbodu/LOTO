@@ -60,6 +60,74 @@ def _weights(thresholds: list[int], primary: int) -> dict[int, float]:
     return out
 
 
+def _polish_from(
+    v: int,
+    draw_n: int,
+    max_num: int,
+    guarantee: int,
+    thresholds: list[int],
+    order: list[int],
+    masks: np.ndarray,
+    prob: np.ndarray,
+    guarantee_rows: np.ndarray,
+    top: int,
+    seed_masks: tuple[int, ...],
+    rng: np.random.Generator,
+    polish_moves: int,
+) -> tuple[tuple[int, ...], int]:
+    def column(ticket: int) -> np.ndarray:
+        return np.bitwise_count(masks & np.int64(ticket)).astype(np.int8)
+
+    def measure(best_row: np.ndarray):
+        tail = np.bincount(best_row.astype(np.intp), weights=prob, minlength=top + 1)
+        cum = np.cumsum(tail[::-1])[::-1]
+        p = {t: float(cum[t]) for t in thresholds}
+        cov = int(np.count_nonzero(best_row[guarantee_rows] >= guarantee))
+        return p, cov
+
+    def is_feasible(p, cov, ref_p, ref_cov) -> bool:
+        return cov >= ref_cov and all(p[t] >= ref_p[t] - 1e-15 for t in thresholds)
+
+    def lex_key(p, cov):
+        return (*tuple(round(p[t], 15) for t in order), cov)
+
+    current = list(seed_masks)
+    n_tickets = len(current)
+    H = np.stack([column(m) for m in current], axis=0)
+    cur_p, cur_cov = measure(H.max(axis=0))
+    cur_key = lex_key(cur_p, cur_cov)
+    played = [sum((m >> p) & 1 for m in current) for p in range(v)]
+    present = set(current)
+    gained = 0
+    for _ in range(polish_moves):
+        i = int(rng.integers(n_tickets))
+        mask = current[i]
+        inside = [p for p in range(v) if (mask >> p) & 1]
+        outside = [p for p in range(v) if not (mask >> p) & 1]
+        x = inside[int(rng.integers(len(inside)))]
+        y = outside[int(rng.integers(len(outside)))]
+        if played[x] == 1:
+            continue
+        moved = (mask ^ (1 << x)) | (1 << y)
+        if moved in present:
+            continue
+        H[i] = column(moved)
+        p, cov = measure(H.max(axis=0))
+        if is_feasible(p, cov, cur_p, cur_cov):
+            fk = lex_key(p, cov)
+            if fk > cur_key:
+                present.discard(mask)
+                present.add(moved)
+                current[i] = moved
+                played[x] -= 1
+                played[y] += 1
+                cur_p, cur_cov, cur_key = p, cov, fk
+                gained += 1
+                continue
+        H[i] = column(mask)
+    return tuple(current), gained
+
+
 def _search(
     v: int,
     pick: int,
@@ -77,6 +145,11 @@ def _search(
     primary = int(guarantee)
     primary = min(max(int(primary), MIN_THRESHOLD), top)
     w = _weights(thresholds, primary)
+    order = [
+        primary,
+        *range(primary + 1, top + 1),
+        *range(primary - 1, MIN_THRESHOLD - 1, -1),
+    ]
     guarantee_rows = np.flatnonzero(sizes == guarantee)
 
     def column(ticket: int) -> np.ndarray:
@@ -89,6 +162,12 @@ def _search(
         p = {t: float(cum[t]) for t in thresholds}
         cov = int(np.count_nonzero(best_row[guarantee_rows] >= guarantee))
         return p, cov
+
+    def is_feasible(p, cov, ref_p, ref_cov) -> bool:
+        return cov >= ref_cov and all(p[t] >= ref_p[t] - 1e-15 for t in thresholds)
+
+    def lex_key(p, cov):
+        return (*tuple(round(p[t], 15) for t in order), cov)
 
     def objective(p, cov, base_p, base_cov) -> float:
         value = sum(w[t] * p[t] for t in thresholds)
@@ -103,6 +182,9 @@ def _search(
     base_p, base_cov = measure(H.max(axis=0))
     cur_f = objective(base_p, base_cov, base_p, base_cov)
     best_f, best_masks = cur_f, tuple(current)
+    best_masks_feasible = True
+    best_feas_key = lex_key(base_p, base_cov)
+    best_feas_masks = tuple(current)
     played = [sum((m >> p) & 1 for m in current) for p in range(v)]
     present = set(current)
     moves = _move_budget(len(masks), len(current))
@@ -139,11 +221,85 @@ def _search(
             played[y] += 1
             cur_f = f
             accepted += 1
+            feas = is_feasible(p, cov, base_p, base_cov)
             if cur_f > best_f + 1e-15:
                 best_f, best_masks = cur_f, tuple(current)
+                best_masks_feasible = feas
+            if feas:
+                fk = lex_key(p, cov)
+                if fk > best_feas_key:
+                    best_feas_key, best_feas_masks = fk, tuple(current)
         else:
             H[i] = column(mask)
+
+    # Pe geometriile unde `final_profile` nu rulează ulterior (`pick==6, v==16`
+    # sau `v > 16`), rulează direct finisarea fezabilă la temperatură zero.
+    # Pe celelalte geometrii, finisarea rulează după `final_profile` în
+    # `generate_wheel`, păstrând contribuția fiecărei etape intermediare.
+    if (pick == 6 and v == 16) or v > 16:
+        seed_masks = best_masks if best_masks_feasible else best_feas_masks
+        polish_moves = min(1500, max(400, moves // 5))
+        polished, gained = _polish_from(
+            v,
+            draw_n,
+            max_num,
+            guarantee,
+            thresholds,
+            order,
+            masks,
+            prob,
+            guarantee_rows,
+            top,
+            seed_masks,
+            rng,
+            polish_moves,
+        )
+        return polished, accepted + gained, moves + polish_moves
     return best_masks, accepted, moves
+
+
+@lru_cache(maxsize=64)
+def _polish_cached(
+    v: int,
+    pick: int,
+    draw_n: int,
+    max_num: int,
+    guarantee: int,
+    start: tuple[int, ...],
+) -> tuple[tuple[int, ...], int, int]:
+    masks, sizes, weights, _member = _subsets(v, draw_n, max_num)
+    masks = masks.astype(np.int64)
+    prob = weights.astype(np.float64) / comb(max_num, draw_n)
+    top = min(pick, draw_n)
+    thresholds = list(range(MIN_THRESHOLD, top + 1))
+    primary = min(max(int(guarantee), MIN_THRESHOLD), top)
+    order = [
+        primary,
+        *range(primary + 1, top + 1),
+        *range(primary - 1, MIN_THRESHOLD - 1, -1),
+    ]
+    guarantee_rows = np.flatnonzero(sizes == guarantee)
+    polish_moves = min(2000, max(600, _move_budget(len(masks), len(start)) // 4))
+    seed = hashlib.sha256(
+        f"polish-hits|{v}|{pick}|{draw_n}|{max_num}|{guarantee}|{start}".encode()
+    ).digest()
+    rng = np.random.default_rng(int.from_bytes(seed[:8], "little"))
+    polished, gained = _polish_from(
+        v,
+        draw_n,
+        max_num,
+        guarantee,
+        thresholds,
+        order,
+        masks,
+        prob,
+        guarantee_rows,
+        top,
+        start,
+        rng,
+        polish_moves,
+    )
+    return polished, gained, polish_moves
 
 
 @lru_cache(maxsize=64)
@@ -240,3 +396,9 @@ def improve_ticket_chances(ordered_pool, wheel, guarantee: int, draw_n: int, max
     """
     audit = {"applied": False, "reason": "", "moves": 0, "accepted": 0, "gain": {}}
     return _apply(_anneal, ordered_pool, wheel, guarantee, draw_n, max_num, audit)
+
+
+def polish_ticket_chances(ordered_pool, wheel, guarantee: int, draw_n: int, max_num: int):
+    """Finisare deterministă la temperatură zero, certificată exact cu ``_certify``."""
+    audit = {"applied": False, "reason": "", "moves": 0, "accepted": 0, "gain": {}}
+    return _apply(_polish_cached, ordered_pool, wheel, guarantee, draw_n, max_num, audit)

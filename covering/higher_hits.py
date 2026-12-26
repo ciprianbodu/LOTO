@@ -14,6 +14,8 @@ from covering.probability import wheel_hit_profile
 
 _MAX_CANDIDATES = 16384
 _MAX_PASSES = 2
+_MAX_EXTENDED_POOL = 19
+_MAX_EXTENDED_TICKETS = 1024
 
 
 @lru_cache(maxsize=8192)
@@ -134,18 +136,82 @@ def _improve_positions(
     return tuple(selected), swaps, evaluated
 
 
+@lru_cache(maxsize=16)
+def _improve_extended_five_pick(
+    v: int, tickets: tuple[tuple[int, ...], ...]
+) -> tuple[tuple[tuple[int, ...], ...], int, int]:
+    """Fast 6-subset (5/5 hit) swaps on complete 4-covers for pools 17..19, pick=5, draw_n=6."""
+    sel = list(tickets)
+    sel_set = set(sel)
+    cnt4 = Counter(c4 for t in sel for c4 in combinations(t, 4))
+    if len(cnt4) != comb(v, 4):
+        return tickets, 0, 0
+    cnt6: dict[tuple[int, ...], int] = {}
+    for t in sel:
+        for x in range(v):
+            if x not in t:
+                c6 = tuple(sorted((*t, x)))
+                cnt6[c6] = cnt6.get(c6, 0) + 1
+    swaps = evaluated = 0
+    for _ in range(3):
+        changed = False
+        for i, ti in enumerate(sel):
+            uniq4 = [c4 for c4 in combinations(ti, 4) if cnt4[c4] == 1]
+            req = set().union(*uniq4) if uniq4 else set()
+            if len(req) != 4:
+                continue
+            base4 = tuple(sorted(req))
+            candidates = [
+                cand
+                for y in range(v)
+                if y not in req and (cand := tuple(sorted((*base4, y)))) not in sel_set
+            ]
+            if not candidates:
+                continue
+            old_6 = {tuple(sorted((*ti, x))) for x in range(v) if x not in ti}
+            uniq_old6 = {c6 for c6 in old_6 if cnt6[c6] == 1}
+            best = None
+            for cand in candidates:
+                evaluated += 1
+                new_6 = {tuple(sorted((*cand, x))) for x in range(v) if x not in cand}
+                gain6 = sum(c6 not in cnt6 for c6 in new_6) - len(uniq_old6 - new_6)
+                if gain6 > 0 and (best is None or gain6 > best[0]):
+                    best = (gain6, cand, new_6)
+            if best is not None:
+                _, cand, new_6 = best
+                sel_set.discard(ti)
+                sel_set.add(cand)
+                for c4 in combinations(ti, 4):
+                    cnt4[c4] -= 1
+                for c4 in combinations(cand, 4):
+                    cnt4[c4] += 1
+                for c6 in old_6:
+                    cnt6[c6] -= 1
+                    if cnt6[c6] == 0:
+                        del cnt6[c6]
+                for c6 in new_6:
+                    cnt6[c6] = cnt6.get(c6, 0) + 1
+                sel[i] = cand
+                swaps += 1
+                changed = True
+        if not changed:
+            break
+    return tuple(sel), swaps, evaluated
+
+
 def improve_higher_hits(pool, tickets, draw_n: int = 6):
     """Return (wheel, audit), keeping count and every hit-profile component.
 
     Only complete classical four-covers are searched. Bounds: 5..16 pool
-    numbers, 5/6-number tickets, at most 512 distinct tickets, two passes and
-    16,384 eligible replacements. Outside those bounds the supplied wheel is
-    preserved. A five-number draw with five-number tickets cannot improve its
-    five-hit probability at a fixed distinct count, so it is bypassed.
+    numbers (up to 512 distinct tickets) via exact subset bitsets, plus 17..19
+    pool numbers for 5-number tickets on 6-number draws (up to 1,024 tickets)
+    via bounded-draw exact certification. Outside those bounds the supplied
+    wheel is preserved. A five-number draw with five-number tickets cannot
+    improve its five-hit probability at a fixed distinct count, so it is bypassed.
 
     ``pool`` must be in the canonical score order when used in production.
     In-memory caches contain geometry only and have fixed maximum sizes.
-    The final full profile is independently certified after mapping back.
+    The final profile is independently certified after mapping back.
     """
     pool = tuple(pool)
     baseline = [list(ticket) for ticket in tickets]
@@ -153,6 +219,41 @@ def improve_higher_hits(pool, tickets, draw_n: int = 6):
     if not baseline:
         return baseline, audit
     pick = len(baseline[0])
+    v = len(pool)
+    if (
+        16 < v <= _MAX_EXTENDED_POOL
+        and len(set(pool)) == v
+        and pick == 5
+        and draw_n == 6
+        and 1 <= len(baseline) <= _MAX_EXTENDED_TICKETS
+        and all(len(set(ticket)) == len(ticket) == 5 for ticket in baseline)
+        and all(set(ticket) <= set(pool) for ticket in baseline)
+    ):
+        positions = {number: i for i, number in enumerate(pool)}
+        pos_tickets = tuple(tuple(sorted(positions[n] for n in t)) for t in baseline)
+        if len(set(pos_tickets)) != len(pos_tickets):
+            return baseline, audit
+        improved_pos, swaps, evaluated = _improve_extended_five_pick(v, pos_tickets)
+        audit["candidates_evaluated"] = evaluated
+        if not swaps or len(set(improved_pos)) != len(pos_tickets):
+            return baseline, audit
+        from covering.large_pool import _bounded_hit_profile
+
+        old_prof = _bounded_hit_profile(v, pos_tickets, 6)
+        new_prof = _bounded_hit_profile(v, improved_pos, 6)
+        if new_prof[4][4] != comb(v, 4):
+            return baseline, audit
+        if any(
+            new < old
+            for new_row, old_row in zip(new_prof, old_prof)
+            for new, old in zip(new_row, old_row)
+        ):
+            return baseline, audit
+        if not any(new_prof[h][5] > old_prof[h][5] for h in range(5, 7)):
+            return baseline, audit
+        candidate = [sorted(pool[p] for p in t) for t in improved_pos]
+        audit.update({"swaps": swaps, "applied": True})
+        return candidate, audit
     if not (
         5 <= len(pool) <= 16
         and len(set(pool)) == len(pool)
