@@ -57,9 +57,15 @@ def test_stored_design_beats_the_in_process_search_on_6_49(v, budget, monkeypatc
         pytest.skip("fără design stocat pentru acest buget")
     pool = list(range(1, v + 1))
     scores = {n: float(v - i) for i, n in enumerate(pool)}
+    import covering.lr_schemes as lrs
+
+    # Above Cod 59 (112 variants) a certified padded LR scheme can win on both
+    # sides; the stored design is measured against the in-process search alone.
+    monkeypatch.setattr(lrs, "padded_lr_candidates", lambda *a, **k: [])
     monkeypatch.setattr(bd, "load_budget_design", lambda *a, **k: None)
     before, cov0 = generate_wheel("hitcover", pool, 6, 4, budget, scores, draw_n=6, max_num=49)
     monkeypatch.undo()
+    monkeypatch.setattr(lrs, "padded_lr_candidates", lambda *a, **k: [])
     after, cov1 = generate_wheel("hitcover", pool, 6, 4, budget, scores, draw_n=6, max_num=49)
     assert len(after) == len(before) == budget == len({tuple(t) for t in after})
     assert {n for t in after for n in t} == set(pool)

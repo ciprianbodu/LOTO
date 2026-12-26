@@ -9,9 +9,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from covering import lr_schemes
 from covering.lr_budget import (
     ANY_PRIZE, CERTIFIED_PORTFOLIO_MODE, official_layout_options, played_joker_slots, recommend_games, scoring_width,
 )
+from covering.lr_catalog_cache import replay_catalog_version
 from covering.lr_pool_budget import positional_recipe, restrict_to_pool
 from covering.lr_pool_ranking import LR_MAX_CONSECUTIVE_RUN, LR_RESTRICTED_RANGE, lr_pool_capacity, rank_lr_pool
 from covering.lr_refinement_status import merge_refinements, refinement_complete
@@ -86,7 +88,10 @@ def _rank(profile, matrix, bounds, origin, lookback, maximum, count, excluded, *
     past, cutoffs = _training(matrix, bounds, origin, lookback)
     scores, selection = _profile_scores((profile, "members"), past, cutoffs, maximum, excluded, count)
     ranking = rank_lr_pool(scores, count) if main_urn else rank_by_score(scores, count)
-    return ranking, {"method": selection["method"], "fallback": selection["fallback"], "source": profile["source"]}
+    return ranking, {
+        "method": selection["method"], "fallback": selection["fallback"],
+        "low_confidence": selection["low_confidence"], "source": profile["source"],
+    }
 
 
 def _day_forecast(
@@ -140,7 +145,16 @@ def _day_forecast(
 def _summary(draws, days, start):
     scored = [draw for draw in draws if draw["pool_hits"] is not None]
     low, high = LR_RESTRICTED_RANGE
-    fallbacks = [{role for role in _SELECTION_ROLES if (draw.get(role) or {}).get("fallback")} for draw in scored]
+    def flags(field):
+        by_role = dict.fromkeys(_SELECTION_ROLES, 0)
+        marked = 0
+        for draw in scored:
+            roles = [role for role in _SELECTION_ROLES if (draw.get(role) or {}).get(field)]
+            marked += bool(roles)
+            for role in roles:
+                by_role[role] += 1
+        return {f"{field}_draws": marked, f"{field}_by_role": by_role}
+
     return {
         "rows": len(draws), "days": days, "evaluated": len(scored), "infeasible": len(draws) - len(scored),
         "first_date": draws[0]["date"], "last_date": draws[-1]["date"], "training_rows": start,
@@ -159,8 +173,8 @@ def _summary(draws, days, start):
         "duplicate_variants": sum(d["duplicates"] for d in scored),
         "draws_with_duplicates": sum(bool(d.get("duplicates")) for d in scored),
         "provisional_draws": sum(not refinement_complete(draw) for draw in scored),
-        "fallback_draws": sum(bool(roles) for roles in fallbacks),
-        "fallback_by_role": {role: sum(role in roles for roles in fallbacks) for role in _SELECTION_ROLES},
+        **flags("fallback"),
+        **flags("low_confidence"),
         "objective_hits": sum(draw["objective_hit"] is True for draw in scored),
         "objective_evaluated": sum(draw["objective_hit"] is not None for draw in scored),
         "joker_hits": sum(draw["joker_hit"] is True for draw in scored),
@@ -189,6 +203,14 @@ def validate_lr_walk_forward(
     daily = replay_policy == "daily" or selection_policy == "online_ticket_experts"
     lot = require_lottery(game_id, "RO")
     layout_options = official_layout_options(budget_mode)
+    reuse_plan = daily and selection_policy is None
+    if reuse_plan:
+        catalog = replay_catalog_version(lr_schemes.LR_DIR, refresh=True)
+
+    def check_catalog(*, refresh=False):
+        if reuse_plan and replay_catalog_version(lr_schemes.LR_DIR, refresh=refresh) != catalog:
+            raise ValueError("Catalogul LR sau tarifele s-au schimbat. Reluați validarea.")
+
     plan, = recommend_games(budget_lei, objective, game_id, **layout_options)
     scheme = resolve_lr_scheme(lot.geometry, getattr(scheme, "code", scheme))
     if plan.get("budget_mode") != budget_mode or budget_plan_scheme(plan).code != scheme.code:
@@ -217,6 +239,7 @@ def validate_lr_walk_forward(
         previous = report_cache.lookup(lot, scheme, engine, recipe)
         check(force=True)
         if previous is not None:
+            check_catalog(refresh=True)
             return previous
     auto_reason = None
     comparison = {}
@@ -320,6 +343,7 @@ def validate_lr_walk_forward(
     draws = []
     for origin, end in zip(days, (*days[1:], len(matrix)), strict=True):
         check()
+        check_catalog()
         range_report = {}
         bonus_origin = int(np.searchsorted(valid_bonus_rows, origin))
         try:
@@ -347,7 +371,7 @@ def validate_lr_walk_forward(
                         budget_lei, objective, game_id, prefix, pool_codes={game_id: scheme.code},
                         lookback=lookback, dynamic=dynamic, joker_size=joker_size, inverse=inverse,
                         hit_target=hit_target, number_range=LR_RESTRICTED_RANGE if daily_restricted else None,
-                        paid_recipes={game_id: recipe}, **layout_options, **options)
+                        paid_recipes={game_id: recipe}, _replay_plan=plan, **layout_options, **options)
                 forecast = daily_plan.get("forecast")
                 if not forecast or not daily_plan["tickets"]:
                     raise ValueError(daily_plan.get("forecast_error", "Bugetul nu produce bilete LR."))
@@ -398,6 +422,7 @@ def validate_lr_walk_forward(
             if progress_cb is not None:
                 progress_cb(len(draws), total)
     check(force=True)
+    check_catalog(refresh=True)
 
     protocol = (
         "Metodele se aleg o singură dată, din antrenamentul anterior perioadei de test. "

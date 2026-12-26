@@ -242,7 +242,47 @@ def generate_wheel(
             if p_audit["applied"]:
                 wheel = _order_by_scores(polished, scores) if scores else polished
                 cov = _coverage_pct(wheel, pool, guarantee)
-    return wheel, cov
+    return _adopt_final_lower_guarantees(
+        method, pool, pick, guarantee, max_variants, scores, condition, draw_n, max_num, wheel, cov
+    )
+
+
+def _adopt_final_lower_guarantees(
+    method, pool, pick, guarantee, max_variants, scores, condition, draw_n, max_num, wheel, cov
+):
+    """Garanția egală cu biletul: wheel-urile finale ale garanțiilor mai mici
+    (inclusiv finisarea lor) intră numai certificate exact față de ``wheel``,
+    ca nicio garanție mai mică să nu-l domine la același cost."""
+    if not (
+        (method or "").strip().lower() == "hitcover"
+        and max_num
+        and condition in (None, guarantee)
+        and int(guarantee) >= int(pick)
+        and int(max_variants or 0) > 0
+        and len(wheel) == int(max_variants)
+        and len(set(pool)) == len(pool) <= _LR_MAX_POOL
+    ):
+        return wheel, cov
+    from covering.anneal_hits import _certify
+
+    draws = int(pick) if draw_n is None else int(draw_n)
+    ordered = _sorted_pool(pool, scores)
+    start = [sorted(int(n) for n in t) for t in wheel]
+    current = start
+    for lower in range(int(pick) - 1, 2, -1):
+        candidate, _ = generate_wheel(
+            method, pool, pick, lower, max_variants, scores, None, draw_n, max_num
+        )
+        candidate = [sorted(int(n) for n in t) for t in candidate]
+        if len(candidate) != len(current):
+            continue
+        why, _gain, _cov = _certify(ordered, current, candidate, int(pick), draws, int(max_num))
+        if not why:
+            current = candidate
+    if current == start:
+        return wheel, cov
+    wheel = _order_by_scores(current, scores) if scores else current
+    return wheel, _coverage_pct(wheel, pool, guarantee)
 
 
 def _generate_candidate_wheel(

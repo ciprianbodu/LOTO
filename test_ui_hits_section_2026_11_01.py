@@ -94,6 +94,10 @@ def test_hits_section_with_wf_data_still_renders(monkeypatch):
 def test_pool_input_label_says_numere_not_geometry(monkeypatch):
     """The rendered LR slider names the pool as numbers, with its code and cost."""
     import ui_runtime
+    from loto_enterprise.core import diverse_forecast_649
+
+    # Standard tariff: special draws (e.g. 31 December) have their own price.
+    monkeypatch.setattr(diverse_forecast_649, "live_simple_day", lambda: "2027-01-04")
 
     for module in (app, ui_runtime):
         monkeypatch.setitem(module.SETTINGS, module._POOL_KEYS["joker"], 10)

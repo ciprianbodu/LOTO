@@ -113,5 +113,6 @@ def _restricted_decision(data, bounds, game_key, draw_n, pick_n, maximum, size, 
         active, fallback = ["frequency"], True
     return scores, {
         "method": " + ".join(active), "source": "restricted_rebench", "fallback": fallback,
+        "low_confidence": bool(config.get("low_confidence")),
         "no_decision": not rows, "hit_target": target, "pool_hint": size,
     }

@@ -1795,14 +1795,17 @@ def _decision_notes(bw: dict, game_key: str, pool_fallback) -> list[str]:
                 "Nota ei de încredere nu descrie metoda care a produs acest "
                 "pool; generează din nou pentru decizia de acum."
             )
+        elif entry and entry.get("fallback"):
+            notes.append(
+                f"⚠️ {prefix}S-a aplicat metoda de rezervă {now} din lipsa datelor utilizabile."
+            )
         elif _decision_low_confidence(entry) is True:
             notes.append(
-                f"⚠️ {prefix}Decizie low_confidence: nicio metodă n-a bătut random "
+                f"⚠️ {prefix}Încredere scăzută. Nicio metodă nu a depășit suficient de des reperul aleatoriu "
                 + (
-                    f"consistent la pool-ul de referință {measured_pool}. "
-                    if measured_pool is not None else "consistent pe acest pool. "
+                    f"la pool-ul de referință {measured_pool}."
+                    if measured_pool is not None else "pentru acest pool."
                 )
-                + "Scorer-ul e conservator — diferențele sunt zgomot."
             )
         elif mult := _multiplicity_note(entry):
             notes.append(mult.replace("⚠️ ", f"⚠️ {prefix}", 1))

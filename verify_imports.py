@@ -20,7 +20,7 @@ import importlib
 import sys
 import time
 
-from runtime_version import check_python_version
+from runtime_version import check_python_version, require_ui_version
 
 # Consola Windows e cp1252 by default -> diacriticele (ă, ț) arunca UnicodeEncodeError.
 # Reconfiguram stdout/stderr pe UTF-8 cu fallback 'replace' ca sa nu mai crape.
@@ -35,12 +35,14 @@ def try_import(name: str) -> tuple[bool, float, str]:
     """Importa un modul, returneaza (ok, elapsed, msg)."""
     t0 = time.perf_counter()
     try:
+        if name == "nicegui":
+            require_ui_version()
         importlib.import_module(name)
         elapsed = time.perf_counter() - t0
         return True, elapsed, ""
     except Exception as e:
         elapsed = time.perf_counter() - t0
-        return False, elapsed, f"{type(e).__name__}: {str(e)[:80]}"
+        return False, elapsed, f"{type(e).__name__}: {str(e)[:180]}"
 
 
 def main() -> int:

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 
-from covering.diverse_649 import DIVERSE_MODE, simple_tickets
+from covering.diverse_649 import DIVERSE_MODE, SPECIAL_PRICES_BANI, simple_tickets
 from covering.lr_budget import nearest_single_scheme, single_scheme_mode
 from covering.lr_portfolio import FEE_BANI
 from covering.lr_schemes import scheme_tickets
@@ -65,14 +65,37 @@ class PlayedPortfolio:
 
 def expand_plan(plan):
     lot = require_lottery(plan["game"], "RO")
-    simple = plan.get("budget_mode") == DIVERSE_MODE
-    if simple:
+    simple = plan.get("budget_mode") in (DIVERSE_MODE, "simple_lr")
+    unit_price = round(lot.price * 100)
+    if plan.get("budget_mode") == "simple_lr":
+        from loto_enterprise.core.lr_simple_auto import simple_quote, tickets_for
+        from covering.lr_budget import budget_in_lei
+
         forecast = plan.get("forecast") or {}
-        if (lot.game_id != "6/49" or plan.get("variants") != 12
+        quote = simple_quote(lot.game_id, budget_in_lei(plan["budget_bani"]), forecast.get("target_day"))
+        count = quote["variants"]
+        order = forecast.get("joker_order", ())
+        if lot.geo.second and (len(order) != 2 or len(set(order)) != 2
+                               or any(type(n) is not int or not 1 <= n <= lot.geo.second.max_n for n in order)):
+            raise ValueError("Ordinea bilelor Joker nu corespunde variantelor simple.")
+        expected = tickets_for(lot.game_id, forecast.get("ranking", ()), order, count,
+                               (forecast.get("selection") or {}).get("placement"))
+        if (plan.get("variants") != count or plan.get("price_bani") != quote["price_bani"]
+                or plan["tickets"] != expected or len(plan["tickets"]) != quote["slips"]
+                or forecast.get("pool") != sorted({n for t in expected for z in t for n in z["numbers"]})):
+            raise ValueError("Variantele simple diferă de selecția validată.")
+        unit_price = (quote["price_bani"] - quote["slips"] * FEE_BANI) // count
+    elif simple:
+        forecast = plan.get("forecast") or {}
+        target = forecast.get("target_day")
+        count = plan.get("variants")
+        if (lot.game_id != "6/49" or type(count) is not int
+                or count not in ((10, 12) if target in SPECIAL_PRICES_BANI else (12,))
                 or forecast.get("pool") != list(range(1, 50))
-                or plan["tickets"] != simple_tickets(forecast.get("ranking", ()))
+                or plan["tickets"] != simple_tickets(forecast.get("ranking", ()), count)
                 or "budget_bani" not in plan or "price_bani" not in plan):
             raise ValueError("Cele patru bilete simple nu corespund repartizării 6/49.")
+        unit_price = SPECIAL_PRICES_BANI.get(target, unit_price)
     variants = Counter()
     pool = set()
     for ticket in plan["tickets"]:
@@ -84,7 +107,7 @@ def expand_plan(plan):
                 if any(type(n) is not int for n in numbers):
                     raise ValueError("Numerele variantei simple trebuie să fie întregi.")
                 pool.update(numbers)
-                variants[numbers, None] += 1
+                variants[numbers, zone.get("joker")] += 1
                 continue
             scheme = resolve_lr_scheme(lot.geometry, zone["code"], len(numbers))
             if tuple(sorted(set(numbers))) != numbers or not all(1 <= n <= lot.max_n for n in numbers):
@@ -100,15 +123,23 @@ def expand_plan(plan):
     if not variants:
         raise ValueError("Portofoliul nu conține variante jucabile.")
     paid = variants.total()
-    price = paid * round(lot.price * 100) + len(plan["tickets"]) * FEE_BANI
+    price = paid * unit_price + len(plan["tickets"]) * FEE_BANI
+    tariff_budget = plan.get("reference_budget_bani", plan.get("budget_bani"))
     if not simple and single_scheme_mode(plan.get("budget_mode")):
-        expected, expected_price = nearest_single_scheme(lot, plan["budget_bani"])
+        expected, expected_price = nearest_single_scheme(lot, tariff_budget)
         tickets = plan["tickets"]
         if (len(tickets) != 1 or len(tickets[0]) != 1 or tickets[0][0]["code"] != expected.code
                 or price != expected_price):
             raise ValueError("Biletul trebuie să conțină numai codul LR cel mai apropiat de suma orientativă.")
-    elif price > plan.get("budget_bani", price):
+    elif price > (tariff_budget if tariff_budget is not None else price):
         raise ValueError("Costul variantelor și al biletelor nu corespunde planului LR.")
+    if "reference_budget_bani" in plan:
+        from loto_enterprise.core.lr_draw_prices import auto_reference_bani, effective_price_bani, is_special_day
+        target = (plan.get("forecast") or {}).get("target_day")
+        if (simple or not is_special_day(target) or tariff_budget != auto_reference_bani(
+                plan["game"], plan["budget_bani"], target)):
+            raise ValueError("Suma de referință nu corespunde tragerii.")
+        price = effective_price_bani(dict(plan, price_bani=price, variants=paid), target)
     if plan.get("price_bani", price) != price:
         raise ValueError("Costul variantelor și al biletelor nu corespunde planului LR.")
     forecast = (plan.get("forecast") or {}).get("pool", plan.get("forecast_pool", pool))

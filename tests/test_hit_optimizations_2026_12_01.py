@@ -73,6 +73,11 @@ def test_guarantee_portfolio_greedy_padding_lifts_top_hits(
     pool = list(range(1, v + 1))
     scores = {n: float(v - i) for i, n in enumerate(pool)}
     monkeypatch.setattr(gp, "_greedy_padded_positions", lambda v_, p_, l_, b_, d_, base: base)
+    # Measure the greedy padding alone, without the later certified adoption of
+    # final lower-guarantee wheels (`covering.dispatch._adopt_final_lower_guarantees`).
+    import covering.dispatch as dispatch
+
+    monkeypatch.setattr(dispatch, "_adopt_final_lower_guarantees", lambda *a: (a[-2], a[-1]))
     before, _ = generate_wheel("hitcover", pool, pick, pick, cap, scores, None, draw_n, max_num)
     monkeypatch.undo()
     after, _ = generate_wheel("hitcover", pool, pick, pick, cap, scores, None, draw_n, max_num)

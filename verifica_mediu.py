@@ -17,6 +17,7 @@ NeuralForecast) a fost ELIMINAT din aplicație — nu se mai verifică nimic GPU
 
 from __future__ import annotations
 
+import argparse
 import importlib
 import subprocess
 import sys
@@ -199,7 +200,7 @@ def _is_in_venv() -> bool:
     )
 
 
-def main():
+def main(*, check_only: bool = False):
     py_ok, py_msg = check_python_version()
     print(f"Python: {sys.version.split()[0]} — {py_msg}")
     if not py_ok:
@@ -217,8 +218,10 @@ def main():
     check_scoring_stack()
     assets_ok = check_bench_assets()
 
-    upgrade_pip()
-    check_and_upgrade(SAFE_UPGRADE_PACKAGES)
+    # ACTUALIZARI.bat a instalat deja versiunile cerute și a validat importurile.
+    if not check_only:
+        upgrade_pip()
+        check_and_upgrade(SAFE_UPGRADE_PACKAGES)
 
     print()
     print("=" * 72)
@@ -233,7 +236,7 @@ def main():
     print("=" * 72)
 
     if not assets_ok:
-        # ACTUALIZARI.bat citeste exit code-ul asta (if errorlevel 1 -> fatal_setup).
+        # ACTUALIZARI.bat oprește instalarea dacă verificarea eșuează.
         print(
             "\n[EROARE] Mediul are o problema care blocheaza pornirea (vezi mai sus)."
         )
@@ -241,4 +244,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Verifică mediul LOTO.")
+    parser.add_argument("--check-only", action="store_true", help="Verifică fără a instala pachete.")
+    main(check_only=parser.parse_args().check_only)

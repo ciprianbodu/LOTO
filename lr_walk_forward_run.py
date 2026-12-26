@@ -179,10 +179,15 @@ def _validated_games(finished):
                     continue
             except (TypeError, KeyError):
                 continue
+        # A failed draw or an unknown prize must not be counted as a miss for
+        # just one of the two finalists. Offsets also disambiguate double draws.
+        omitted = [i for i, d in enumerate(draws)
+                   if not isinstance(d, dict) or d.get("error") or d.get("objective_hit") is None]
         validated[game] = {
             "game": game, "source": entry["source"], "settings": settings, "scheme_code": result["scheme_code"],
             "history_hash": result["history_hash"], "finished_at": entry.get("validated_at", finished["finished_at"]), "summary": summary,
             "price_bani": result.get("price_bani"), "variants": result.get("variants"),
+            **({"omitted_indices": omitted} if evaluated < len(draws) else {}),
             **({"ticket_codes": codes} if codes is not None else {}),
         }
     return validated

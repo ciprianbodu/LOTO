@@ -12,6 +12,25 @@ def isolated_pool_history(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def sidebar_event_loop(request, monkeypatch):
+    """Schedule synchronous sidebar events on the loop that the test advances."""
+    if "sidebar_context" not in request.fixturenames:
+        return
+    from nicegui import core
+
+    # NiceGUI 4.2 normally resolves only a running loop. These client fixtures
+    # explicitly create their own loop and drain it after each callback.
+    get_loop = core.get_loop
+
+    def client_loop():
+        if core.loop is not None and not core.loop.is_closed():
+            return core.loop
+        return get_loop()
+
+    monkeypatch.setattr(core, "get_loop", client_loop)
+
+
+@pytest.fixture(autouse=True)
 def isolated_ui_settings(tmp_path, monkeypatch):
     # UI functions resolve globals in their defining modules; a facade-only
     # patch can still write the settings file via ui_runtime.

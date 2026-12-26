@@ -7,7 +7,8 @@
 # =============================================================================
 
 # UI + utilitare
-nicegui==4.0.0            # UI principal (app_nicegui.py)
+nicegui==4.2.0            # UI cu meteorjson (GHSA-v8r2-w4jh-4x2g)
+packaging==26.3           # verificarea versiunii NiceGUI la pornire
 # streamlit: ELIMINAT. Era pentru „UI legacy (app.py)" — un fișier care nu
 # există în repo și nu apare nici în istoricul git.
 # requests: ELIMINAT (15.09.2026). Zero consumatori — niciun `import requests`

@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from covering.lr_budget import recommend_games
+from covering.lr_budget import budget_in_bani, official_layout_options, recommend_games
 from covering.lr_pool_budget import positional_recipe, required_pool_size, restrict_to_pool
 from covering.lr_refinement_status import merge_refinements, refinement_complete
 from covering.lr_pool_ranking import LR_MAX_CONSECUTIVE_RUN, LR_RESTRICTED_RANGE, lr_pool_capacity, rank_lr_pool
@@ -244,6 +244,7 @@ def _profile_scores(choice, matrix, cutoffs, maximum, excluded, count):
         "members": [{"method": name, "weight": weight} for name, weight in active],
         "source": "lr_rebench_reference" if reference else "lr_rebench",
         "fallback": bool(profile.get("fallback")) and not reference,
+        "low_confidence": bool(profile.get("low_confidence")) and not reference,
         "hit_target": profile.get("target"), "evaluated": profile.get("evaluated"), "folds": profile.get("folds", []),
     }
 
@@ -687,6 +688,7 @@ def recommend_playable_games(
     pool_codes, generated=None, lookback=100, dynamic=True, joker_size=5, inverse=False, hit_target=None,
     inverse_range=None, number_range=None, exclude_generated_pool=False, lr_rebench_entries=(),
     selection_policy=None, paid_snapshot=None, paid_recipes=None, single_scheme=False, allow_portfolio=True,
+    _replay_plan=None,
 ):
     """Build a budget plan under the chosen pool or paid-portfolio policy."""
     if selection_policy not in (None, ONLINE_TICKET_EXPERTS):
@@ -694,7 +696,20 @@ def recommend_playable_games(
     limits = number_range if number_range is not None or not inverse else inverse_range
     lr_rebench_entries = tuple(lr_rebench_entries or ())
     plan_options = {"single_scheme": True, "allow_portfolio": allow_portfolio} if single_scheme else {}
-    plans = recommend_games(budget_lei, objective, game_id, **plan_options)
+    if _replay_plan is None:
+        plans = recommend_games(budget_lei, objective, game_id, **plan_options)
+    else:
+        # Walk-forward owns the catalog checks. Never mutate its positional template.
+        recipe = (paid_recipes or {}).get(game_id)
+        if (recipe is None or _replay_plan["game"] != game_id
+                or _replay_plan["budget_bani"] != budget_in_bani(budget_lei)
+                or _replay_plan["objective"] != objective
+                or official_layout_options(_replay_plan.get("budget_mode")) != {
+                    "single_scheme": single_scheme, "allow_portfolio": allow_portfolio,
+                }
+                or not recipe.matches(_replay_plan, recipe.width, recipe.slots)):
+            raise ValueError("Planul LR nu corespunde parametrilor validării zilnice.")
+        plans = [deepcopy(_replay_plan)]
     for plan in plans:
         lot = require_lottery(plan["game"], "RO")
         result = (generated or {}).get(lot.game_id)

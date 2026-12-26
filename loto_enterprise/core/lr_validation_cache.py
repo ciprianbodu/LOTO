@@ -38,6 +38,7 @@ def _complete(result):
     n = summary.get("rows", 0)
     return (not result.get("error") and type(n) is int and n > 0 and summary.get("objective_evaluated") == summary.get("evaluated") == n
             and n == len(result.get("draws", ())) and summary.get("fallback_draws") == 0
+            and summary.get("low_confidence_draws", 0) == 0
             and summary.get("provisional_draws") == 0
             and (result.get("portfolio_refinement") or {}).get("complete") is True)
 

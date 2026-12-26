@@ -9,6 +9,12 @@ import app_nicegui as app
 from covering.lr_budget import FOUR_PLUS, recommend_games
 
 
+@pytest.fixture(autouse=True)
+def regular_tariff(monkeypatch):
+    """Keep these historical price examples independent of the machine's date."""
+    monkeypatch.setattr("ui_lr_budget.live_simple_day", lambda: "2026-12-20")
+
+
 @pytest.mark.parametrize("country", ["RO", "DE"])
 def test_general_rebench_scores_each_draw_for_the_current_country(tmp_path, monkeypatch, country):
     for game in app._LOT.games_for_country(country):

@@ -34,12 +34,15 @@ from copy import deepcopy
 from datetime import datetime as _dt, timezone as _tz
 from pathlib import Path
 
-from runtime_version import require_python_version
+from runtime_version import require_python_version, require_ui_version
 
 require_python_version()
+require_ui_version()
 
 import pandas as pd
-from nicegui import app, ui
+from nicegui import app, run, ui
+
+from ui_loto_theme import LOTO_CSS
 
 from job_queue import (
     cancel_pending_running_jobs,
@@ -104,7 +107,7 @@ from covering.lr_budget import FOUR_PLUS, SINGLE_SCHEME_MODE, budget_in_lei
 from covering.lr_pool_ranking import LR_MAX_CONSECUTIVE_RUN, LR_RESTRICTED_RANGE
 from ui_lr_budget import (
     LR_RESTRICTED_BASE, LR_RESTRICTED_LABEL, initial_budget_amount, lr_base_choice, lr_budget_panel,
-    lr_budget_slider, lr_recommendation_progress, on_budget_click,
+    lr_budget_slider, lr_recommendation_progress, on_budget_click, reduced_layouts,
 )
 from ui_lr_rebench import (
     cancel_lr_rebench, lr_rebench_notice, lr_rebench_panel, lr_rebench_progress, lr_rebench_running,
@@ -1194,9 +1197,8 @@ def _reconcile_decision_target() -> None:
 def _after_server_start(fn) -> None:
     """`fn` pe bucla UI imediat după pornire, nu în lifespan.
 
-    Recalcularea deciziei durează ~10 s; în `on_startup` ținea portul închis,
-    iar START_8000 deschide browserul după 12 s fixe. Așa cererile așteaptă,
-    nu sunt refuzate."""
+    Recalcularea deciziei poate dura 10 s. O amânăm până când serverul
+    poate accepta conexiuni."""
     app.timer(0.1, fn, once=True)
 
 
@@ -3323,15 +3325,13 @@ def status_panel() -> None:
     else:
         ui.label(
             "Generator disponibil."
-        ).classes("text-caption")
+        ).classes("text-caption loto-ready")
 
 
-SOUND_JS = (
-    "try{const c=new (window.AudioContext||window.webkitAudioContext)();"
-    "const o=c.createOscillator();const g=c.createGain();o.connect(g);g.connect(c.destination);"
-    "o.type='sine';o.frequency.value=880;g.gain.value=0.08;o.start();"
-    "o.stop(c.currentTime+0.35);}catch(e){}"
-)
+SOUND_JS = "document.dispatchEvent(new Event('loto:completed'))"
+_AUDIO_ASSETS = Path(__file__).resolve().parent / "assets"
+app.add_static_file(local_file=_AUDIO_ASSETS / "loto-ambient.js", url_path="/loto-audio/control.js", strict=False)
+app.add_static_file(local_file=_AUDIO_ASSETS / "loto-ambient.mp3", url_path="/loto-audio/ambient.mp3", strict=False)
 
 
 def _next_draw_date(weekdays=(3, 6), last_draw=None) -> str:
@@ -3347,7 +3347,7 @@ def _next_draw_date(weekdays=(3, 6), last_draw=None) -> str:
     start = _dt.now().date()
     if last_draw is not None:
         start = max(start, last_draw + timedelta(days=1))
-    return _next_draw_date_for(weekdays, start)
+    return _next_draw_date_for(weekdays, start, romanian=tuple(weekdays) == (3, 6))
 
 
 def _result_last_draw_day(fname: str):
@@ -3538,7 +3538,7 @@ def _mail_draw_date(snapshot: dict, record: dict | None = None) -> str:
             except (TypeError, ValueError, OverflowError):
                 pass
     weekdays = record["spec"].draw_weekdays if record is not None else (3, 6)
-    return _next_draw_date_for(weekdays, start)
+    return _next_draw_date_for(weekdays, start, romanian=record is None or record["spec"].is_romanian)
 
 
 def _mail_subject_date(snapshot: dict | None = None) -> str:
@@ -3893,11 +3893,10 @@ def _shutdown_banner() -> None:
 
 def _read_bench_log_tail(n: int = 50) -> str:
     """Ultimele n linii din bench_full.log (procesul de bench, separat de worker)."""
-    if not BENCH_LOG_FILE.exists():
-        return ""
     try:
-        # Coada, nu tot fișierul: `logs_panel` se re-randează la fiecare tick cât
-        # timp rulează un bench, iar bench_full.log crește pe toată durata lui.
+        if not BENCH_LOG_FILE.exists():
+            return ""
+        # Fișierul crește pe durata benchmarkului. Citim numai ultimele linii.
         # `read_tail_lines` întoarce exact aceleași linii (verificat pe fișier
         # gol / fără newline final / 18 MB).
         lines = read_tail_lines(str(BENCH_LOG_FILE), n)
@@ -3914,43 +3913,57 @@ def _clear_all_logs() -> None:
             BENCH_LOG_FILE.write_text("", encoding="utf-8")
     except Exception as exc:  # noqa: BLE001
         logger.warning("clear bench log: %s", exc)
-    logs_panel.refresh()
-    ui.notify("Loguri curățate (loto.log + bench_full.log).", type="positive")
 
 
-@ui.refreshable
-def logs_panel() -> None:
-    # Toolbar: curăță AMBELE loguri (loto.log + bench_full.log) + refresh manual.
+def _log_snapshot() -> tuple[str, str]:
+    """Read both tails together on the I/O worker, only for an open console."""
+    try:
+        engine = read_logs_filtered(120)
+    except (OSError, ValueError):
+        engine = "(loguri indisponibile)"
+    return engine, _read_bench_log_tail(50)
+
+
+def logs_panel(console):
+    """Update the current client's text in place, preserving scroll and focus."""
+    import asyncio
+
+    lock = asyncio.Lock()
+
+    async def refresh():
+        if console.is_deleted or not console.value or lock.locked():
+            return
+        async with lock:
+            snapshot = await run.io_bound(_log_snapshot)
+            if snapshot is None or console.is_deleted or not console.value:
+                return
+            engine, bench = snapshot
+            if engine_text.content != engine:
+                engine_text.set_content(engine)
+            if bench_text.content != bench:
+                bench_text.set_content(bench)
+                bench_box.set_visibility(bool(bench))
+
+    async def clear_both():
+        async with lock:
+            await run.io_bound(_clear_all_logs)
+        await refresh()
+        ui.notify("Loguri curățate (loto.log + bench_full.log).", type="positive")
+
     with ui.row().classes("w-full items-center gap-2 mb-1"):
-        ui.button("🗑️ Curăță logurile", on_click=_clear_all_logs).props(
+        ui.button("Curăță logurile", icon="delete_outline", on_click=clear_both).props(
             "outline dense no-caps color=negative"
-        ).classes("text-xs")
-        ui.button("🔄 Reîmprospătează", on_click=logs_panel.refresh).props(
-            "outline dense no-caps"
-        ).classes("text-xs")
-    # ── Engine / Worker (loto.log) ── include faza POST-BENCH: selectia metodei
-    # castigatoare din best_methods.json, scoringul, POST-HOC si walk-forward.
-    ui.label(
-        "⚙️ Engine / Worker — loto.log (include ce se întâmplă DUPĂ bench)"
-    ).classes("text-xs text-bold text-cyan-400")
-    # citim din cache (populat de thread-ul _tick) ca să nu blocăm event-loop-ul UI
-    _logtxt = STATE.get("_log_cache")
-    if _logtxt is None:
-        try:
-            _logtxt = read_logs_filtered(120)
-        except Exception:  # noqa: BLE001
-            _logtxt = "(loguri indisponibile)"
-    ui.code(_logtxt, language="text").classes("w-full max-h-72 overflow-auto text-xs")
-
-    # ── Bench (bench_full.log) ── proces separat; afisat doar daca exista log.
-    bench_tail = _read_bench_log_tail(50)
-    if bench_tail:
-        ui.label(
-            "📊 Bench — bench_full.log (benchmark metode + best_methods.json)"
-        ).classes("text-xs text-bold text-amber-400 mt-2")
-        ui.code(bench_tail, language="text").classes(
-            "w-full max-h-56 overflow-auto text-xs"
         )
+        ui.button("Reîmprospătează", icon="refresh", on_click=refresh).props("outline dense no-caps")
+    ui.label("Generator și validare · loto.log").classes("text-caption text-bold")
+    engine_text = ui.code("", language="text").classes("w-full max-h-72 overflow-auto text-xs")
+    with ui.column().classes("w-full gap-1") as bench_box:
+        ui.label("Benchmark · bench_full.log").classes("text-caption text-bold")
+        bench_text = ui.code("", language="text").classes("w-full max-h-56 overflow-auto text-xs")
+    bench_box.set_visibility(False)
+    console.on_value_change(refresh)
+    return refresh
+
 
 def _render_results_bundle(results_bundle, res_prefix: str = "") -> None:
     # 1) Meniu global analiză — sus, închis implicit.
@@ -4240,7 +4253,6 @@ def adaptive_history_panel() -> None:
 
 def _refresh_status() -> None:
     status_panel.refresh()
-    logs_panel.refresh()
 
 
 # --------------------------------------------------------------------------- #
@@ -4285,10 +4297,12 @@ def _render_lr_pool_input(game: str, title: str, *, budget_entry=None, on_manual
 
     control.on_value_change(changed)
     if on_manual_budget is not None:
-        from covering.lr_budget import scheme_price_bani
+        from covering.lr_portfolio import FEE_BANI
+        from loto_enterprise.core.diverse_forecast_649 import live_simple_day
+        from loto_enterprise.core.lr_draw_prices import unit_price_bani
 
-        lot = _game_spec_for(game)
-        prices = [scheme_price_bani(lot, scheme) for scheme in schemes]
+        unit = unit_price_bani(game, live_simple_day())
+        prices = [scheme.size * unit + FEE_BANI for scheme in schemes]
 
         def commit_budget(event):
             index = event.args
@@ -4313,7 +4327,7 @@ def _apply_budget_plan(plans):
     from loto_enterprise.core.lr_budget_forecast import budget_plan_scheme
 
     updated = {
-        "lr_budget_lei": budget_in_lei(plans[0]["budget_bani"]),
+        "lr_budget_lei": plans[0].get("requested_budget_lei", budget_in_lei(plans[0]["budget_bani"])),
         "lr_budget_objective": FOUR_PLUS,
     } if plans else {}
     for plan in plans:
@@ -4328,13 +4342,32 @@ def _apply_budget_plan(plans):
 
 
 def _lr_budget_layouts(choices, amount):
-    from covering.lr_budget import recommend_games
-
     selected = choices["lr_budget_game"]
-    return recommend_games(
-        amount, FOUR_PLUS, None if selected == "all" else selected,
-        single_scheme=True, allow_portfolio=bool(choices.get("lr_auto_options_val")),
+    return reduced_layouts(
+        amount, FOUR_PLUS, None if selected == "all" else selected, auto=bool(choices.get("lr_auto_options_val")),
     )
+
+
+def _lr_manual_simple(choices):
+    return choices.get("lr_simple_val") is True and not choices.get("lr_auto_options_val")
+
+
+def _lr_simple_jobs(choices, amount, depth):
+    """Capture simple tickets independently from the manual reduced-scheme options."""
+    selected = choices["lr_budget_game"]
+    games = [lot for lot in _LOT.games_for_country(_LOT.RO) if selected in ("all", lot.game_id)]
+    _load_missing_bench_histories(games)
+    options = {"budget_lei": amount, "objective": FOUR_PLUS, "lookback": _effective_lookback_pct(), "depth": depth}
+    with STATE_LOCK:
+        sources = {_game_spec_for(name).game_id: (name, frame) for name, frame in STATE["datasets"]}
+        jobs, missing = [], []
+        for lot in games:
+            source = sources.get(lot.game_id)
+            if source is None:
+                missing.append(lot.name)
+            else:
+                jobs.append((lot.game_id, (source[0], source[1].copy(deep=True)), dict(options)))
+    return jobs, missing
 
 
 def _lr_rebench_jobs(choices, amount, *, sync_pool=False, plans=None):
@@ -4360,7 +4393,7 @@ def _lr_rebench_jobs(choices, amount, *, sync_pool=False, plans=None):
             base = lr_base_choice(individual_bases, game, inverse, choices["lr_restricted_val"])
             options = {
                 "scheme": budget_plan_scheme(plan).code,
-                "budget_lei": amount, "objective": FOUR_PLUS, "budget_mode": plan["budget_mode"],
+                "budget_lei": budget_in_lei(plan["budget_bani"]), "objective": FOUR_PLUS, "budget_mode": plan["budget_mode"],
                 "inverse": inverse, "restricted": base == LR_RESTRICTED_BASE,
                 "dynamic": bool(SETTINGS["dynamic_method_enabled_val"]),
                 "lookback": _effective_lookback_pct(), "hit_target": 4,
@@ -4395,6 +4428,9 @@ async def _run_selected_rebench(choices, amount, on_scoped, *, generate_ticket=N
 
     selection = deepcopy(choices)
     if generate_ticket is None:
+        if _lr_manual_simple(selection):
+            ui.notify("Pentru variante simple folosește „Generează recomandarea”.", type="info")
+            return
         jobs = _lr_rebench_jobs(selection, amount)
         on_scoped()
         return await run_lr_rebench(jobs)
@@ -4415,31 +4451,14 @@ async def _run_selected_rebench(choices, amount, on_scoped, *, generate_ticket=N
 
     try:
         on_scoped()
+        simple = _lr_manual_simple(selection)
         if selection.get("lr_auto_options_val"):
             plans = await asyncio.to_thread(_lr_budget_layouts, selection, amount)
             if not current():
                 stopped()
                 return
             jobs = _lr_rebench_jobs(selection, amount, sync_pool=True, plans=plans)
-            # The simple 6/49 strategy has its own day-by-day replay. A normal
-            # generation needs no benchmarks for settings it does not use.
-            # Explicit Re-Bench requests still evaluate the reference code.
-            if reuse_saved and not general and len(plans) == 1 and plans[0]["game"] == "6/49":
-                from loto_enterprise.core.diverse_forecast_649 import diverse_price
-
-                if diverse_price(plans[0]) is not None:
-                    STATE["_lr_ticket_flow_stage"] = "pairs"
-                    STATE["_lr_ticket_flow_status"] = "Se compară pe aceleași extrageri codul 48 și variantele simple."
-                    generated = await generate_ticket(jobs, current, {}, simple_reference=plans[0])
-                    if not current():
-                        stopped()
-                    elif generated:
-                        STATE["_lr_ticket_flow_stage"] = "done"
-                        STATE["_lr_ticket_flow_status"] = "Cele patru bilete și simularea au fost înregistrate."
-                    else:
-                        STATE["_lr_ticket_flow_status"] = "Biletele simple nu au fost înregistrate. Verifică rezultatul."
-                    return
-        else:
+        elif not simple:
             jobs = _lr_rebench_jobs(selection, amount, sync_pool=True)
         if general:
             STATE["_lr_ticket_flow_stage"] = "general"
@@ -4449,6 +4468,45 @@ async def _run_selected_rebench(choices, amount, on_scoped, *, generate_ticket=N
                 return
             if not current():
                 stopped()
+                return
+
+        if simple:
+            jobs, missing = _lr_simple_jobs(selection, amount, depth)
+            detail = " Fără istoric disponibil pentru " + ", ".join(missing) + "." if missing else ""
+            if not jobs:
+                STATE["_lr_ticket_flow_status"] = "Nu există jocuri cu istoric încărcat." + detail
+                return
+            STATE["_lr_ticket_flow_stage"] = "simple"
+            STATE["_lr_ticket_flow_status"] = "Se compară clasamentele pe variantele simple." + detail
+            generated = await generate_ticket(jobs, current, {}, manual_simple=True)
+            if not current():
+                stopped()
+            elif generated:
+                STATE["_lr_ticket_flow_stage"] = "done"
+                STATE["_lr_ticket_flow_status"] = "Variantele simple și validarea au fost înregistrate." + detail
+            else:
+                STATE["_lr_ticket_flow_status"] = "Înregistrarea variantelor simple nu a fost confirmată." + detail
+            return
+
+        if reuse_saved and not general and selection.get("lr_auto_options_val"):
+            from loto_enterprise.core.lr_auto_catalog import catalog_reference_plans
+            STATE["_lr_ticket_flow_status"] = "Se verifică istoricul și validările salvate la prețul ales."
+            prepared = await asyncio.to_thread(catalog_reference_plans, jobs)
+            if not current():
+                stopped()
+                return
+            if prepared is not None:
+                STATE["_lr_ticket_flow_stage"] = "validation"
+                STATE["_lr_ticket_flow_status"] = "Se compară schemele reduse și variantele simple."
+                requested_jobs = [(g, h, dict(opts, requested_budget_lei=amount)) for g, h, opts in jobs]
+                generated = await generate_ticket(requested_jobs, current, {}, catalog_plans=prepared)
+                if not current():
+                    stopped()
+                elif generated:
+                    STATE["_lr_ticket_flow_stage"] = "done"
+                    STATE["_lr_ticket_flow_status"] = "Recomandarea Auto și validarea au fost înregistrate."
+                else:
+                    STATE["_lr_ticket_flow_status"] = "Înregistrarea recomandării Auto nu a fost confirmată."
                 return
 
         STATE["_lr_ticket_flow_stage"] = "rebench"
@@ -4522,6 +4580,10 @@ async def _run_selected_rebench(choices, amount, on_scoped, *, generate_ticket=N
         if selection.get("lr_fixed_share_val") and not selection.get("lr_auto_options_val"):
             ticket_jobs = [(game, history, {**options, "selection_policy": ONLINE_TICKET_EXPERTS})
                            for game, history, options in ticket_jobs]
+        if any(options["budget_lei"] != amount for _, _, options in ticket_jobs):
+            # Only the historical replay uses the standard tariff for the selected code.
+            ticket_jobs = [(game, history, {**options, "requested_budget_lei": amount})
+                           for game, history, options in ticket_jobs]
         generated = await generate_ticket(ticket_jobs, current, accepted, validation_results)
         if not current():
             stopped()
@@ -4573,7 +4635,9 @@ def _lr_scope_text(choices):
     game = choices["lr_budget_game"]
     name = "Toate jocurile" if game == "all" else _LOT.require_lottery(game, _LOT.RO).name
     if choices.get("lr_auto_options_val"):
-        return f"{name} · Auto · scheme LR și opțiuni alese pentru fiecare joc"
+        return f"{name} · Auto · comparație între variante simple și scheme reduse"
+    if _lr_manual_simple(choices):
+        return f"{name} · Variante simple · clasamentul cu cele mai multe extrageri cu 4+"
     method = "Metoda inversă" if choices["lr_inverse_val"] else "Metoda normală"
     if "lr_auto_options_val" in choices:
         base = LR_RESTRICTED_LABEL if choices["lr_restricted_val"] else "Baza completă"
@@ -4627,6 +4691,9 @@ def _generation_games_selector(country, refresh):
 @ui.page("/", title=APP_TITLE)
 def main_page() -> None:
     ui.dark_mode().enable()
+    ui.colors(primary="#76b8ff", positive="#48d5b2", dark="#152132", dark_page="#0c1421")
+    ui.add_css(LOTO_CSS)
+    ui.add_head_html('<script defer src="/loto-audio/control.js"></script>')
     refresh_budget = None
     generate_budget_ticket = None
 
@@ -4643,6 +4710,7 @@ def main_page() -> None:
         "lr_restricted_val": SETTINGS.get("lr_restricted_val") is True,
         "lr_fixed_share_val": SETTINGS.get("lr_fixed_share_val") is True,
         "lr_auto_options_val": SETTINGS.get("lr_auto_options_val") is True,
+        "lr_simple_val": SETTINGS.get("lr_simple_val") is True,
         "replay_policy": SETTINGS.get("replay_policy", "fixed"),
         "base_choices": {},
     }
@@ -4723,6 +4791,7 @@ def main_page() -> None:
             .q-page-sticky.loto-settings-menu { top: 0 !important; transform: none !important; z-index: 2100; }
         }
         @media (max-width: 599.98px) {
+            .loto-header .loto-brand { font-size: clamp(13px, 4.1vw, 1.05rem); }
             .loto-main, .loto-main .nicegui-card, .loto-main .nicegui-expansion-content {
                 padding: 4px !important;
             }
@@ -4738,7 +4807,7 @@ def main_page() -> None:
             ui.button(icon="tune", on_click=lambda: drawer.toggle()).props(
                 "flat round dense color=white aria-label=\"Panou setări\""
             ).classes("gt-sm").tooltip("Arată / ascunde panoul de setări")
-            ui.label("Loto Enterprise Wheeling").classes("text-h6").tooltip(APP_TITLE)
+            ui.label("Loto Enterprise Wheeling").classes("text-h6 loto-brand").tooltip(APP_TITLE)
         with ui.row().classes("items-center gap-3"):
             if _selected_country() == _LOT.RO:
                 ui.link("Bilete LR", "#lr-recommended-pools").classes(
@@ -4752,14 +4821,21 @@ def main_page() -> None:
                 )
             if BUILD_TIMESTAMP:
                 ui.label(f"Versiune · {BUILD_TIMESTAMP}").classes("gt-sm text-caption opacity-80")
+            ui.element("loto-ambient")
 
     # ---- Sidebar (drawer stânga) ----
-    with ui.left_drawer(fixed=False).props("width=360 bordered").classes("p-3") as drawer:
+    with ui.left_drawer(fixed=False).props("width=332 bordered").classes("p-4 loto-drawer") as drawer:
         _cc = _selected_country()
         _cc_name = _country_label(_cc)
         budget_slider = budget_entry = None
         if _cc == _LOT.RO:
-            budget_slider, budget_entry = lr_budget_slider(SETTINGS.get("lr_budget_lei"), with_entry=True)
+            # A single pair of controls drives the form and all drawer actions.
+            with ui.element("div").classes("lr-budget-controls w-full") as budget_controls:
+                budget_slider, budget_entry = lr_budget_slider(
+                    SETTINGS.get("lr_budget_lei"), with_entry=True,
+                    simple_game=lr_choices["lr_budget_game"] if _lr_manual_simple(lr_choices) else None,
+                )
+
             def use_scheme_budget(amount):
                 nonlocal selection_revision
                 if budget_slider.value != amount:
@@ -4774,17 +4850,26 @@ def main_page() -> None:
                     _save_settings()
 
             budget_objective = _budget_objective()
-            if not lr_choices["lr_auto_options_val"]:
+            if not lr_choices["lr_auto_options_val"] and not _lr_manual_simple(lr_choices):
                 _apply_budget_plan(_lr_budget_layouts(lr_choices, budget_slider.value))
+
+            def save_simple_budget(event):
+                if _lr_manual_simple(lr_choices) and SETTINGS.get("lr_budget_lei") != event.value:
+                    SETTINGS["lr_budget_lei"] = event.value
+                    _save_settings()
+
+            budget_slider.on_value_change(save_simple_budget)
+
             def return_to_recommendation():
                 drawer.hide()
-                focus_control(budget_access)
+                focus_control(budget_entry)
 
             ui.button("Înapoi la recomandare", icon="arrow_back", on_click=return_to_recommendation).props(
                 "flat no-caps"
             ).classes("lt-md")
-            ui.separator()
-        ui.label("Jocuri și generare").classes("text-bold")
+        with ui.row().classes("items-center gap-2 loto-drawer-title"):
+            ui.icon("tune")
+            ui.label("Jocuri și generare").classes("text-bold")
         # Istoricul țării selectate (implicit România) se încarcă singur, la
         # fiecare deschidere a paginii dacă fișierul s-a schimbat pe disc.
         _auto_loaded, _auto_errors = _autoload_histories(_selected_games())
@@ -4829,7 +4914,10 @@ def main_page() -> None:
         ui.separator()
 
         async def _load_country_history() -> None:
-            loaded, errors = _load_registry_histories(_selected_games())
+            result = await run.io_bound(_load_registry_histories, _selected_games())
+            if result is None:
+                return
+            loaded, errors = result
             for err in errors:
                 ui.notify(f"Istoric respins: {err}", type="negative", timeout=8000)
             if loaded:
@@ -4844,7 +4932,7 @@ def main_page() -> None:
                 await refresh_budget()
 
         ui.button(
-            f"📂 Încarcă istoricul {_cc_name}", on_click=_load_country_history
+            f"Încarcă istoricul {_cc_name}", icon="folder_open", on_click=_load_country_history
         ).props("outline no-caps").classes("w-full")
 
         # Țară străină: fișierul încărcat manual se leagă de un joc ales aici
@@ -4871,7 +4959,9 @@ def main_page() -> None:
                 game_id = _legacy_ro_label(name) if _cc == _LOT.RO else selected_game
                 try:
                     game = _LOT.require_lottery(game_id, _cc)
-                    frame = read_history_csv(await file.read(), game)
+                    frame = await run.io_bound(read_history_csv, await file.read(), game)
+                    if frame is None:
+                        return
                 except (csv.Error, OSError, ValueError) as exc:
                     ui.notify(f"{name}: {exc}", type="negative")
                     continue
@@ -4892,16 +4982,17 @@ def main_page() -> None:
         def _upload_rejected() -> None:
             ui.notify(f"Fișier sau lot respins. {UPLOAD_LIMITS}", type="negative")
 
-        ui.upload(
-            on_multi_upload=_on_upload,
-            on_rejected=_upload_rejected,
-            multiple=True,
-            auto_upload=True,
-            max_file_size=MAX_FILE_BYTES,
-            max_total_size=MAX_BATCH_BYTES,
-            max_files=MAX_FILES,
-            label=UPLOAD_LIMITS,
-        ).props("accept=.csv").classes("w-full")
+        with ui.expansion("Importă fișiere CSV", icon="upload_file").classes("w-full"):
+            ui.upload(
+                on_multi_upload=_on_upload,
+                on_rejected=_upload_rejected,
+                multiple=True,
+                auto_upload=True,
+                max_file_size=MAX_FILE_BYTES,
+                max_total_size=MAX_BATCH_BYTES,
+                max_files=MAX_FILES,
+                label=UPLOAD_LIMITS,
+            ).props("accept=.csv").classes("w-full")
 
         @ui.refreshable
         def datasets_label() -> None:
@@ -4911,22 +5002,14 @@ def main_page() -> None:
                 for fn, df in STATE["datasets"]:
                     if _game_spec_for(fn).game_id not in _sel:
                         continue
-                    _last = _csv_last_date(df)
-                    _last_html = (
-                        render_html_safe(
-                            t", ultima extragere <span style='color:#38bdf8;font-weight:600'>{_last}</span>"
-                        )
-                        if _last
-                        else ""
-                    )
-                    _at_html = (
-                        render_html_safe(t"; încărcat {_at[fn]}") if fn in _at else ""
-                    )
-                    ui.html(
-                        render_html_safe(t"✅ {fn}: {len(df)} extrageri")
-                        + _last_html
-                        + _at_html
-                    ).classes("text-caption text-positive")
+                    last = _csv_last_date(df)
+                    with ui.row().classes("loto-source items-center w-full justify-between gap-1"):
+                        with ui.column().classes("gap-0"):
+                            ui.label(_game_spec_for(fn).name).classes("text-weight-medium")
+                            ui.label(f"{len(df)} extrageri").classes("text-caption")
+                        ui.label(last or "Fără dată").classes("text-caption")
+                        loaded = f" · încărcat {_at[fn]}" if fn in _at else ""
+                        ui.tooltip(f"{fn}{loaded}")
                 _ignored = [
                     fn
                     for fn, _ in STATE["datasets"]
@@ -4937,7 +5020,7 @@ def main_page() -> None:
                         f"Încărcate, dar ignorate pentru {_country_label()}: "
                         + ", ".join(_ignored)
                     ).classes("text-caption text-grey")
-                with ui.expansion("📅 Istoric CSV", value=False).classes("w-full"):
+                with ui.expansion("Istoric CSV", icon="calendar_month", value=False).classes("w-full"):
                     for fn, df in STATE["datasets"]:
                         _last = _csv_last_date(df)
                         ui.label(
@@ -5143,7 +5226,7 @@ def main_page() -> None:
                 nonlocal active_recommendation
                 active_recommendation = request
                 drawer.hide()
-                focus_control(budget_access)
+                focus_control(budget_entry)
 
             try:
                 await _run_selected_rebench(
@@ -5237,8 +5320,12 @@ def main_page() -> None:
         ui.button("🔴 Anulează TOT Procesul", on_click=cancel_all).props(
             "color=negative outline no-caps"
         ).classes("w-full").style(_BTN_STYLE)
+        async def clear_engine_log():
+            await run.io_bound(clear_logs)
+            await refresh_logs()
+
         ui.button(
-            "🗑️ Șterge Log", on_click=lambda: (clear_logs(), logs_panel.refresh())
+            "🗑️ Șterge Log", on_click=clear_engine_log
         ).props("outline no-caps").classes("w-full").style(_BTN_STYLE)
 
     # Sub 1024 px sertarul iese din ecran și toate comenzile odată cu el; butonul
@@ -5253,24 +5340,18 @@ def main_page() -> None:
     with ui.column().classes("w-full p-4 gap-2 loto-main"):
         status_panel()
         if budget_slider is not None:
-            def show_budget():
-                drawer.show()
-                focus_control(budget_slider)
-
-            budget_access = ui.button(icon="tune", on_click=show_budget).props("outline no-caps color=positive")
-            budget_access.bind_text_from(
-                budget_slider, "value", lambda amount: f"Buget orientativ · {lei_text(amount)}"
-            )
             lr_recommendation_progress(STATE, lr_rebench_progress, lr_walk_forward_progress)
             refresh_budget = lr_budget_panel(
                 budget_slider, budget_forecast_inputs, dynamic_input, lookback_input, *_pool_inputs,
                 on_budget_plan=_apply_budget_plan, initial_objective=budget_objective,
-                on_generation_ready=register_budget_generator, budget_entry=budget_entry,
+                on_generation_ready=register_budget_generator, budget_entry=budget_entry, budget_controls=budget_controls,
                 on_request_recommendation=start_selected_rebench,
                 initial_inverse=lr_choices["lr_inverse_val"], initial_restricted=lr_choices["lr_restricted_val"],
                 initial_game=lr_choices["lr_budget_game"],
                 initial_fixed_share=lr_choices["lr_fixed_share_val"],
                 initial_auto_options=lr_choices["lr_auto_options_val"],
+                initial_simple=lr_choices["lr_simple_val"],
+                on_simple_change=lambda checked: change_lr_choices(lr_simple_val=bool(checked)),
                 on_auto_options_change=lambda checked: change_lr_choices(lr_auto_options_val=bool(checked)),
                 on_fixed_share_change=lambda checked: change_lr_choices(lr_fixed_share_val=bool(checked)),
                 on_method_change=lambda inverse, restricted: change_lr_choices(
@@ -5281,13 +5362,19 @@ def main_page() -> None:
                 recommendation_state=STATE,
             )
             lr_rebench_panel(lambda game: budget_forecast_inputs(game)["histories"].get(game))
+
+            def fixed_share_active():
+                return (not lr_choices["lr_auto_options_val"] and not _lr_manual_simple(lr_choices)
+                        and lr_choices["lr_fixed_share_val"])
+
             lr_walk_forward_panel(
                 lambda: f"{_lr_scope_text(lr_choices)} · {lei_text(budget_slider.value)}"
-                + (" · Fixed Share pe bilete" if lr_choices["lr_fixed_share_val"] and not lr_choices["lr_auto_options_val"] else ""),
-                fixed_share_active=lambda: lr_choices["lr_fixed_share_val"] and not lr_choices["lr_auto_options_val"],
+                + (" · Fixed Share pe bilete" if fixed_share_active() else ""),
+                fixed_share_active=fixed_share_active,
                 initial_replay_policy=lr_choices["replay_policy"],
                 on_replay_change=lambda value: change_lr_choices(replay_policy=value),
                 depth_control=lambda: _walk_forward_depth_selector("Istoric pentru validarea walk-forward LR"),
+                latest_recommendations=lambda: STATE.get("_lr_latest_recommendation_pools"),
             )
         general = (ui.expansion("Rulări generale și rezultate recuperate", value=False).props('id="general-runs"')
                    if budget_slider is not None else ui.column().props('id="general-runs"'))
@@ -5301,36 +5388,19 @@ def main_page() -> None:
             nested_wfv_panel(_cc)
         if budget_slider is not None:
             lr_portfolio_panel(_lr_scheme_for("6/49").code)
-        with ui.expansion("🛠 Consolă DEBUG / Loguri (live)", value=False).classes(
-            "w-full"
-        ):
-            logs_panel()
+        with ui.expansion("Consolă și loguri", icon="terminal", value=False).classes("w-full") as console:
+            refresh_logs = logs_panel(console)
 
-    # ---- Polling fără reload. Munca BLOCANTĂ (citiri loguri OneDrive, psutil, pid-uri)
-    # rulează în io_bound (thread), ca event-loop-ul UI să NU se blocheze → fără
-    # 'connection lost'. Doar refresh-ul UI (rapid, din cache STATE) e pe loop. ----
+    # Keep disk I/O off the UI event loop. Closed consoles do no log I/O.
     async def _tick() -> None:
         nonlocal budget_result, last_completed
-        from nicegui import run as _nrun
 
         job_to_observe = STATE.get("active_job_id") or STATE.get("_result_job_id")
         if job_to_observe:
             _JOB_PROBE.request(job_to_observe, _read_ui_job, interval=1.0 if STATE.get("active_job_id") else 3.0)
 
-        def _blocking_probe():
-            """Rulat în THREAD: pid bench + citiri loguri (lente OneDrive) → cache STATE."""
-            try:
-                bn = _bench_running()
-            except Exception:  # noqa: BLE001
-                bn = False
-            try:
-                STATE["_log_cache"] = read_logs_filtered(120)
-            except Exception:  # noqa: BLE001
-                pass
-            return bn
-
         try:
-            bench_now = await _nrun.io_bound(_blocking_probe)
+            bench_now = await run.io_bound(_bench_running)
         except Exception:  # noqa: BLE001
             bench_now = False
 
@@ -5352,7 +5422,6 @@ def main_page() -> None:
         _continue_after_automatic_history(bench_now)
         # Refresh UI (rapid, din STATE) — doar când e activ
         if _active:
-            logs_panel.refresh()
             status_panel.refresh()
         if not _active and (job_to_observe or STATE.get("_queue_boot_pending")):
             status_panel.refresh()
@@ -5370,6 +5439,8 @@ def main_page() -> None:
             # DOAR progresul WF — NU tot bundle-ul, ca expansion-urile deschise
             # (🏆 Clasament bench etc.) să NU se închidă la fiecare poll de 1s.
             wf_progress_panel.refresh()
+        if console.value:
+            await refresh_logs()
 
     ui.timer(1.0, _tick)
 
@@ -5658,15 +5729,15 @@ app.on_startup(_startup_in_background)
 # interpretor. `reload=False` — nu e reloaderul NiceGUI.
 if __name__ == "__main__":
     _port = int(os.environ.get("LOTO_UI_PORT", "8000"))
-    # show=False: browserul e deschis de START_8000.bat (mai fiabil pe Windows).
+    # La pornirea din START_8000, NiceGUI așteaptă deschiderea portului înainte de a lansa browserul.
     # reconnect_timeout mărit: cât rulează bench/walk-forward, event-loop-ul poate fi
-    # ocupat (citiri loguri OneDrive) → fără timeout generos, WebSocket pica 'connection lost'.
+    # ocupat cu citirea logurilor → fără timeout generos, WebSocket pica 'connection lost'.
     ui.run(
         title=APP_TITLE,
         host="127.0.0.1",
         port=_port,
         reload=False,
-        show=False,
+        show=os.environ.get("LOTO_OPEN_BROWSER") == "1",
         dark=True,
         reconnect_timeout=60.0,
     )

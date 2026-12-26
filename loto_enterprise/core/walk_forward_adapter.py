@@ -529,6 +529,9 @@ def _wheel_sig(
                 ):
                     candidates.append("gp-greedy-pad3")
                 lower = f"|lg2:{_sources_digest(*candidates)}"
+                if int(pool_size) <= 19 and cap > 0 and game_type in _WF_DRAW_UNIVERSE:
+                    # `lf1`: wheel-urile finale ale garanțiilor mai mici, certificate.
+                    lower += "|lf1"
             # `lr<amprenta>`: schema redusă LR cu exact `cap` variante pe acest
             # pool (`covering_designs/lr/`), adoptată numai certificată.
             from covering.lr_schemes import lr_scheme_signature, padded_lr_signature

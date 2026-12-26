@@ -83,7 +83,7 @@ def test_target_respects_special_rescheduled_day_without_retroactive_targeting()
     assert ledger.draw_target(now, known, schedule=schedules)[0] == moved
     with pytest.raises(ValueError, match="absentă din program"):
         ledger.draw_target(now, known, requested=holiday, schedule=schedules)
-    assert ledger.draw_target(_moment(month=12, day=25, hour=11), known, schedule=schedules)[0] == date(2026, 12, 27)
+    assert ledger.draw_target(_moment(month=12, day=25, hour=11), known, schedule=schedules)[0] == date(2026, 12, 31)
     summer = ledger.draw_target(_moment(month=7, day=2, hour=10), date(2026, 6, 28))[1]
     assert summer.utcoffset().total_seconds() == 3 * 3600
 

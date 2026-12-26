@@ -44,10 +44,22 @@ def test_range_bench_counts_draws_outside_interval_among_the_targets():
     assert urn["game_key"] == "loto_6_49" and result["history_rows"] == 100
     assert urn["decision"] == {
         "members": [{"method": "frequency", "weight": 1.0}],
-        "target": 4, "fallback": True, "evaluated": 20, "folds": [10, 100],
+        "target": 4, "fallback": False, "evaluated": 20, "folds": [10, 100],
+        "low_confidence": True, "qualified_methods": [],
         "history_rows": 100, "reference_members": [],
     }
     assert json.loads(json.dumps(result)) == result
+
+
+@pytest.mark.parametrize("fallback,low", [(False, False), (False, True), (True, False), (True, True)])
+def test_weak_pool_evidence_is_independent_of_replacing_the_scorer(fallback, low):
+    records = [dict(method="frequency", percentile=100, n_eval=80, failed=False)]
+    profile = bench._reusable_decision(
+        dict(scorer="frequency", low_confidence=low, fallback=fallback), records, 4, 160, [],
+    )
+    assert profile["low_confidence"] is low and profile["fallback"] is fallback
+    assert profile["members"] == [{"method": "frequency", "weight": 1.0}]
+    assert profile["qualified_methods"] == ([] if low else ["frequency"])
 
 
 def test_undated_bench_states_that_the_csv_row_order_is_used():

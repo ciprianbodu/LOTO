@@ -271,6 +271,10 @@ def test_config_contains_each_largest_lr_pool_and_the_exact_official_budget(monk
 
 
 def test_lr_selection_explanations_follow_exact_codes_without_mutating_settings(monkeypatch):
+    from loto_enterprise.core import diverse_forecast_649
+
+    # Standard tariff: special draws (e.g. 31 December) have their own price.
+    monkeypatch.setattr(diverse_forecast_649, "live_simple_day", lambda: "2027-01-04")
     settings = _settings(monkeypatch)
     assert ui_runtime._large_pool_notes() == []
     for g, maximum in RO_LR_MAX.items():

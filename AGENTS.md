@@ -19,6 +19,59 @@ ipoteza empirica; wheeling-ul optimizeaza acoperirea numerelor deja selectate.
 
 ## 2. Starea curenta
 
+### Interfața și benchmarkul general
+
+Interfața necesită NiceGUI 4.2.0 sau ulterior. Această versiune folosește
+`meteorjson` în locul bibliotecii vulnerabile `orjson`
+([GHSA-v8r2-w4jh-4x2g](https://github.com/zauberzeug/nicegui/security/advisories/GHSA-v8r2-w4jh-4x2g)).
+`ACTUALIZARI.bat` elimină dependența rămasă în mediul virtual după upgrade.
+Verificarea importurilor și pornirea directă a aplicației controlează versiunea.
+
+Benchmarkul complet pentru registrul actual cuprinde 13 jocuri și 14 serii.
+Catalogul oferă nouă metode pentru cele patru serii românești și cinci
+pentru fiecare serie externă, inclusiv martorii `random` și `frequency`.
+Cu ferestrele 10%, 30%, 70%, 100%, recalculare înaintea fiecărei extrageri
+și control pe istoricul amestecat, rezultă 688 de evaluări. Re-Bench LR
+pentru biletele românești se execută separat, cu bugetul și opțiunile din UI.
+
+### Verificarea schemelor LR și a tiparelor la 16.12.2026
+
+În modul fix se păstrează decizia luată înainte de prima zi de test.
+`low_confidence` indică o metodă evaluată care nu a trecut pragul de
+consistență. `fallback` indică folosirea unei metode de rezervă sau
+pierderea unui membru al ansamblului. Verifică separat urna principală,
+bila Joker și referința directă folosită pentru excluderi în modul invers.
+La 5/40 se păstrează prețul cel mai apropiat, inclusiv peste suma
+introdusă. La distanțe egale se preferă prețul mai mic.
+
+Raportul `_TESTE/Scheme_LR_2026-12-16/Raport.md` compară cele 33 de
+coduri, cele opt opțiuni pentru fiecare preț și validarea configurației Auto.
+Pentru repetare, folosește un director separat în afara proiectului pentru
+fiecare comandă, în locul valorii OUT.
+
+```text
+python scripts/analysis/lr_catalog_benchmark.py --output OUT --parity
+python scripts/analysis/lr_catalog_options.py --output OUT --parity
+python scripts/analysis/lr_paid_coverage_2026_12_16.py --output OUT
+python -m scripts.analysis.lr_pattern_study --out OUT
+```
+
+Re-Bench general verifică separat modelul probabilistic în ultimele 10%
+din fiecare serie, cu zile întregi. În interfață, secțiunea de validare
+cronologică afișează scorurile și estimările experimentale. La înlocuirea
+istoricului, regenerează raportul pentru a păstra aceeași amprentă a datelor.
+
+În Auto LR, selecția celor opt configurații rămâne primul pas. Pentru
+următorul bilet, modelul probabilistic direct, cu istoricul integral anterior
+fiecărei zile, înlocuiește configurația câștigătoare dacă obține strict mai
+multe extrageri cu 4+ pe aceeași variantă plătită. Se compară aceleași
+extrageri din fereastra cerută, aceleași coduri, același preț și același număr
+de variante. O zi cu două trageri folosește un singur clasament. La egalitate
+se păstrează selecția inițială. Scorul Brier și pragul statistic nu blochează
+alegerea. Perioada folosită pentru departajare este istoric de selecție.
+Pentru 6/49 pe 12 variante simple, modelul concurează cu perechile în
+fereastra proprie de 30% din zile. Modul manual rămâne separat.
+
 ### 6/49 în Auto, când referința este codul 48
 
 Dacă suma introdusă acoperă 12 variante simple și taxele celor patru
@@ -46,10 +99,19 @@ extragerile zilei. Fereastra de istoric respectă procentul ales și include
 integral ziua de la limită. Creșterea acoperirii rezultă din geometria
 variantelor. Avantajul predictiv al perechilor rămâne neconfirmat.
 
+Simularea calculează o singură dată frecvențele zilnice și refolosește
+clasamentul perechilor pentru cele două repartizări din aceeași zi. La data
+evaluată, calculul scorului folosește numai zilele anterioare din fereastra aleasă.
+
 Testele dedicate sunt în `tests/test_{diverse_649,pair_rank_649,diverse_forecast_649}.py`.
 Verificarea acoperirii enumeră toate cele 13.983.816 extrageri posibile.
 
 ### Scheme reduse LR
+
+Validarea zilnică fără Fixed Share reutilizează planul de buget, cu o copie
+separată pentru fiecare zi. Verifică amprenta catalogului la început și la
+sfârșit, iar între zile controlează tarifele și reviziile observate de alte
+calcule. Dacă acestea se schimbă, validarea cere reluarea rulării.
 
 În Auto, generatorul LR încearcă mai întâi să folosească zonele libere.
 Apoi compară și alte combinații de coduri întregi pe același număr de

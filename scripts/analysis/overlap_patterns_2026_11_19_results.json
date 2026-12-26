@@ -1,0 +1,1283 @@
+{
+  "protocol": {
+    "date": "2026-11-19",
+    "expert_names": [
+      "previous_day",
+      "two_days_back",
+      "four_days_back",
+      "neighbors",
+      "hot_16"
+    ],
+    "warmup_dates": 16,
+    "test": "Last 30% (rounded up) of distinct dates after the initial 16. Learn from all earlier dates. Every draw on a given date receives the same forecast before any update from that date.",
+    "model": "Five overlap distributions relative to the previous 1st, 2nd and 4th draw dates, numerical neighbors of the 1st, and the hottest third in the last 16 dates. Each histogram is stratified by reference size, with prior mass of 64 uniform draws. The full-draw probability is uniform conditional on overlap count. Expert weights learn on preceding dates.",
+    "evidence": "Average likelihood ratio across draws of a date, then multiply across dates. Start test capital at 1, retaining fitted weights and histograms from training. Under conditionally uniform draws given prior dates, the date-average remains valid even for dependent draws on the same date. Natural logs. Threshold 14/0.05 across registered urns, using the maximum since the split including the initial log value 0. Expert components and hit counts are descriptive. Source histories were previously studied; this is an exploratory replay.",
+    "geometry": "Official Romanian 6/49 code 48, Joker code 24, 5/40 code 16; K10 pool abroad; Joker second drum top-1. Both arms use canonical pool selection (ties favor larger ball, at most two consecutive numbers). Pool hits count all drawn main balls, including six at 5/40. A ticket outcome counts one draw with at least one qualifying official variant. Joker main counts exclude the second drum. No prize category or amount is inferred.",
+    "baseline": "Raw unweighted ball counts on every previous row, all dates strictly earlier. The production scorer named frequency uses recency weighting. Uniform expectations use exact finite-population combinatorics for the same pool and official scheme.",
+    "ticket_evidence": "Three official schemes vs raw frequency on best-ticket 5+, plus Joker Urna 2 top-1. Compute the within-date mean difference in indicators. Mix equally the capital processes with fixed stakes 0.2, 0.5, 0.8. Family of four, threshold 80. Under uniform draws given the past and date size, both arms have identical conditional success probability by relabelling pool positions.",
+    "controls": "For each registered stream shuffle complete days within consecutive blocks of 64 dates and within strata of equal row count. Shuffle training and test independently so no draw crosses the split. One seeded permutation per series; diagnostic, not a p-value. Artificial 6/49: 600 days, exactly three repeats from the previous day, and a separate 600-day independent uniform sequence; seeds fixed. Identical forward evaluation.",
+    "seed": 20261119,
+    "shuffle_block_dates": 64,
+    "alpha": 0.05,
+    "ticket_e_threshold": 80.0,
+    "e_threshold": 280.0,
+    "series_count": 14,
+    "script_sha256": "6c07e2a021e2c00df5f798ae7a2b25922162b5308e815fd753c43fb98a4b51ba",
+    "model_sha256": "6b38d6386559260d9ad17de5628093b479528a7b1e796e61bd11427f2da62d06"
+  },
+  "series": [
+    {
+      "key": "loto_6_49",
+      "name": "România · Loto 6/49",
+      "csv": "_ISTORIC/loto_6_49.csv",
+      "csv_sha256": "3c9ef63e716cb80f79bcdfcabb41ffd18f5dd21fa8fea5a0f181e6550415b1eb",
+      "history_draws": 2602,
+      "history_dates": 2533,
+      "universe": 49,
+      "draw_size": 6,
+      "pool_size": 9,
+      "scheme": {
+        "code": 48,
+        "variants": 12,
+        "label": "6/49",
+        "signature": "lr1-559778bf4c8bb9728a1de36d5b25dff6e8cc6638063222cdac76a40fb9c85504"
+      },
+      "real": {
+        "start": "2019-02-28",
+        "end": "2026-11-15",
+        "dates": 756,
+        "draws": 791,
+        "log_e": 0.5978238386549413,
+        "peak_log_e": 1.6717025835138046,
+        "peak_date": "2022-09-22",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": 0.3877414708416256,
+          "two_days_back": -0.9578060615588395,
+          "four_days_back": -0.10658821098895566,
+          "neighbors": -6.812375267652261,
+          "hot_16": 1.1266892366429357
+        },
+        "model": {
+          "pool_hit_sum": 860,
+          "pool_mean": 1.0872313527180784,
+          "top1": null,
+          "pool_3plus": 49,
+          "pool_4plus": 8,
+          "pool_5plus": 0,
+          "ticket_3plus": 49,
+          "ticket_4plus": 8,
+          "ticket_5plus": 0
+        },
+        "frequency": {
+          "pool_hit_sum": 898,
+          "pool_mean": 1.1352718078381796,
+          "top1": null,
+          "pool_3plus": 50,
+          "pool_4plus": 7,
+          "pool_5plus": 0,
+          "ticket_3plus": 50,
+          "ticket_4plus": 7,
+          "ticket_5plus": 0
+        },
+        "uniform": {
+          "pool_hit_sum": 871.7142857142857,
+          "pool_mean": 1.1020408163265305,
+          "top1": null,
+          "pool_3plus": 52.79383567403919,
+          "pool_4plus": 5.849087545202254,
+          "pool_5plus": 0.28984105626103773,
+          "ticket_3plus": 52.79383567403919,
+          "ticket_4plus": 5.849087545202254,
+          "ticket_5plus": 0.1676598147458462
+        },
+        "paired": {
+          "target": 5,
+          "model_only": 0,
+          "frequency_only": 0,
+          "log_e": 0.0,
+          "peak_log_e": 0.0,
+          "first_crossing": null
+        }
+      },
+      "shuffled": {
+        "start": "2019-02-28",
+        "end": "2026-11-15",
+        "dates": 756,
+        "draws": 791,
+        "log_e": -3.3172847185484895,
+        "peak_log_e": 0.027587329720051033,
+        "peak_date": "2019-02-28",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -5.008553217801526,
+          "two_days_back": 0.28894976115743454,
+          "four_days_back": -0.6900491667677594,
+          "neighbors": 0.51990411046785,
+          "hot_16": -0.03139563491664274
+        }
+      }
+    },
+    {
+      "key": "joker_urna1",
+      "name": "România · Joker",
+      "csv": "_ISTORIC/joker.csv",
+      "csv_sha256": "b084566a5ccb23d8420d5f5871602f1df33d390ae847eb25874beac43f423cf4",
+      "history_draws": 2205,
+      "history_dates": 2142,
+      "universe": 45,
+      "draw_size": 5,
+      "pool_size": 10,
+      "scheme": {
+        "code": 24,
+        "variants": 14,
+        "label": "joker",
+        "signature": "lr1-a7df7394508853ef68e03a23079b025f451e278d15986540a1b7a1b1ce4f3e4d"
+      },
+      "real": {
+        "start": "2020-07-23",
+        "end": "2026-11-15",
+        "dates": 638,
+        "draws": 666,
+        "log_e": -1.59246664048601,
+        "peak_log_e": 0.0,
+        "peak_date": null,
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -2.6790657318634374,
+          "two_days_back": -1.1578006295939738,
+          "four_days_back": -2.431979103907371,
+          "neighbors": -4.034911618331776,
+          "hot_16": 0.6391842862682426
+        },
+        "model": {
+          "pool_hit_sum": 764,
+          "pool_mean": 1.147147147147147,
+          "top1": null,
+          "pool_3plus": 41,
+          "pool_4plus": 4,
+          "pool_5plus": 0,
+          "ticket_3plus": 39,
+          "ticket_4plus": 1,
+          "ticket_5plus": 0
+        },
+        "frequency": {
+          "pool_hit_sum": 773,
+          "pool_mean": 1.1606606606606606,
+          "top1": null,
+          "pool_3plus": 48,
+          "pool_4plus": 4,
+          "pool_5plus": 2,
+          "ticket_3plus": 46,
+          "ticket_4plus": 2,
+          "ticket_5plus": 0
+        },
+        "uniform": {
+          "pool_hit_sum": 740.0,
+          "pool_mean": 1.1111111111111112,
+          "top1": null,
+          "pool_3plus": 43.065229722064664,
+          "pool_4plus": 4.1439694735213735,
+          "pool_5plus": 0.13736915381838807,
+          "ticket_3plus": 38.20007219099675,
+          "ticket_4plus": 1.4729025937193834,
+          "ticket_5plus": 0.007631619656577116
+        },
+        "paired": {
+          "target": 5,
+          "model_only": 0,
+          "frequency_only": 0,
+          "log_e": 0.0,
+          "peak_log_e": 0.0,
+          "first_crossing": null
+        }
+      },
+      "shuffled": {
+        "start": "2020-07-23",
+        "end": "2026-11-15",
+        "dates": 638,
+        "draws": 666,
+        "log_e": -2.3246418999966214,
+        "peak_log_e": 0.40616978124320213,
+        "peak_date": "2021-06-27",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -3.4649290326908697,
+          "two_days_back": -0.8475880536134751,
+          "four_days_back": -1.1085826659272828,
+          "neighbors": -5.678157079628941,
+          "hot_16": -1.050626571529779
+        }
+      }
+    },
+    {
+      "key": "joker_urna2",
+      "name": "România · Joker · Urna 2",
+      "csv": "_ISTORIC/joker.csv",
+      "csv_sha256": "b084566a5ccb23d8420d5f5871602f1df33d390ae847eb25874beac43f423cf4",
+      "history_draws": 2205,
+      "history_dates": 2142,
+      "universe": 20,
+      "draw_size": 1,
+      "pool_size": 1,
+      "scheme": null,
+      "real": {
+        "start": "2020-07-23",
+        "end": "2026-11-15",
+        "dates": 638,
+        "draws": 666,
+        "log_e": -0.19637620258703453,
+        "peak_log_e": 0.3019884427069951,
+        "peak_date": "2023-11-02",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -0.6240872156194001,
+          "two_days_back": -0.42100482963515934,
+          "four_days_back": -0.18617799357949547,
+          "neighbors": 0.57035355964269,
+          "hot_16": -0.5867697134319627
+        },
+        "model": {
+          "pool_hit_sum": 35,
+          "pool_mean": 0.052552552552552555,
+          "top1": 35,
+          "pool_3plus": null,
+          "pool_4plus": null,
+          "pool_5plus": null,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "frequency": {
+          "pool_hit_sum": 24,
+          "pool_mean": 0.036036036036036036,
+          "top1": 24,
+          "pool_3plus": null,
+          "pool_4plus": null,
+          "pool_5plus": null,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "uniform": {
+          "pool_hit_sum": 33.300000000000004,
+          "pool_mean": 0.05,
+          "top1": 33.300000000000004,
+          "pool_3plus": null,
+          "pool_4plus": null,
+          "pool_5plus": null,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "paired": {
+          "target": 1,
+          "model_only": 33,
+          "frequency_only": 22,
+          "log_e": -0.3672755463514754,
+          "peak_log_e": 4.2416542027611595,
+          "first_crossing": null
+        }
+      },
+      "shuffled": {
+        "start": "2020-07-23",
+        "end": "2026-11-15",
+        "dates": 638,
+        "draws": 666,
+        "log_e": -0.8105643123753327,
+        "peak_log_e": 0.010851083661638894,
+        "peak_date": "2020-07-26",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": 0.4864150356871869,
+          "two_days_back": -1.8790671445564415,
+          "four_days_back": 0.0006346222722143854,
+          "neighbors": -1.2507564770306814,
+          "hot_16": -0.8025518024942401
+        }
+      }
+    },
+    {
+      "key": "loto_5_40",
+      "name": "România · Loto 5/40",
+      "csv": "_ISTORIC/loto_5_40.csv",
+      "csv_sha256": "43aa4f61210549d4bc7070941fada2700b0a808097bafeb465f44877c1263139",
+      "history_draws": 1753,
+      "history_dates": 1734,
+      "universe": 40,
+      "draw_size": 6,
+      "pool_size": 8,
+      "scheme": {
+        "code": 16,
+        "variants": 21,
+        "label": "5/40",
+        "signature": "lr1-d399cf75cb625aae4b4cbb012e693a772db2146e1eca9492dde9ab96c1e47716"
+      },
+      "real": {
+        "start": "2020-11-29",
+        "end": "2026-11-15",
+        "dates": 516,
+        "draws": 535,
+        "log_e": -1.0209406308560514,
+        "peak_log_e": 0.46822566693791395,
+        "peak_date": "2022-11-13",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -1.064036618063996,
+          "two_days_back": -0.8964785562923436,
+          "four_days_back": -1.031153749610309,
+          "neighbors": -5.666088249131879,
+          "hot_16": -2.8602336148734833
+        },
+        "model": {
+          "pool_hit_sum": 648,
+          "pool_mean": 1.2112149532710281,
+          "top1": null,
+          "pool_3plus": 44,
+          "pool_4plus": 8,
+          "pool_5plus": 0,
+          "ticket_3plus": 44,
+          "ticket_4plus": 8,
+          "ticket_5plus": 0
+        },
+        "frequency": {
+          "pool_hit_sum": 625,
+          "pool_mean": 1.1682242990654206,
+          "top1": null,
+          "pool_3plus": 45,
+          "pool_4plus": 2,
+          "pool_5plus": 0,
+          "ticket_3plus": 45,
+          "ticket_4plus": 2,
+          "ticket_5plus": 0
+        },
+        "uniform": {
+          "pool_hit_sum": 642.0,
+          "pool_mean": 1.2,
+          "top1": null,
+          "pool_3plus": 43.807674070831965,
+          "pool_4plus": 5.09300798774483,
+          "pool_5plus": 0.25367472735893787,
+          "ticket_3plus": 43.807674070831965,
+          "ticket_4plus": 5.09300798774483,
+          "ticket_5plus": 0.09756720283036073
+        },
+        "paired": {
+          "target": 5,
+          "model_only": 0,
+          "frequency_only": 0,
+          "log_e": 0.0,
+          "peak_log_e": 0.0,
+          "first_crossing": null
+        }
+      },
+      "shuffled": {
+        "start": "2020-11-29",
+        "end": "2026-11-15",
+        "dates": 516,
+        "draws": 535,
+        "log_e": 0.2197384878063892,
+        "peak_log_e": 0.4282269513124337,
+        "peak_date": "2026-10-15",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -2.746226841508546,
+          "two_days_back": 0.823928384431103,
+          "four_days_back": -1.5348262702505742,
+          "neighbors": -4.469200184602726,
+          "hot_16": -4.44583222675177
+        }
+      }
+    },
+    {
+      "key": "de_lotto",
+      "name": "Germania · Lotto 6aus49",
+      "csv": "_ISTORIC/externe/germania_lotto_6aus49.csv",
+      "csv_sha256": "9c107fe8b7f840f31f621c08c48d40f4614323f1f23a4d4be2685ffdb08f42f8",
+      "history_draws": 6576,
+      "history_dates": 5819,
+      "universe": 49,
+      "draw_size": 6,
+      "pool_size": 10,
+      "scheme": null,
+      "real": {
+        "start": "2010-03-06",
+        "end": "2026-11-07",
+        "dates": 1741,
+        "draws": 1741,
+        "log_e": -0.9493580089547665,
+        "peak_log_e": 0.37526268744303887,
+        "peak_date": "2011-01-12",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -1.7330122175639229,
+          "two_days_back": -0.5539934507285589,
+          "four_days_back": -0.9512638382422747,
+          "neighbors": -8.541070282533372,
+          "hot_16": -2.4021859733928745
+        },
+        "model": {
+          "pool_hit_sum": 2062,
+          "pool_mean": 1.1843767949454336,
+          "top1": null,
+          "pool_3plus": 140,
+          "pool_4plus": 18,
+          "pool_5plus": 1,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "frequency": {
+          "pool_hit_sum": 2190,
+          "pool_mean": 1.2578977599080987,
+          "top1": null,
+          "pool_3plus": 179,
+          "pool_4plus": 34,
+          "pool_5plus": 2,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "uniform": {
+          "pool_hit_sum": 2131.8367346938776,
+          "pool_mean": 1.2244897959183674,
+          "top1": null,
+          "pool_3plus": 157.16118175467983,
+          "pool_4plus": 20.623352595600515,
+          "pool_5plus": 1.2497417014068264,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        }
+      },
+      "shuffled": {
+        "start": "2010-03-06",
+        "end": "2026-11-07",
+        "dates": 1741,
+        "draws": 1741,
+        "log_e": -1.9196174857238788,
+        "peak_log_e": 0.03855510591963042,
+        "peak_date": "2010-04-10",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -0.28259149068728207,
+          "two_days_back": -2.4557992085324263,
+          "four_days_back": -0.5944382699325506,
+          "neighbors": -2.3220708861418102,
+          "hot_16": -1.2023945031690473
+        }
+      }
+    },
+    {
+      "key": "pl_lotto",
+      "name": "Polonia · Lotto",
+      "csv": "_ISTORIC/externe/polonia_lotto_6din49.csv",
+      "csv_sha256": "228cfae8d88353692540186dc7dfcbfec0a06d89c22676d0ddf2fbc64322fcea",
+      "history_draws": 7429,
+      "history_dates": 6473,
+      "universe": 49,
+      "draw_size": 6,
+      "pool_size": 10,
+      "scheme": null,
+      "real": {
+        "start": "2014-06-26",
+        "end": "2026-11-10",
+        "dates": 1938,
+        "draws": 1938,
+        "log_e": 0.512445659570093,
+        "peak_log_e": 0.512445659570093,
+        "peak_date": "2026-11-10",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -0.027927493784078366,
+          "two_days_back": -0.9914837982615459,
+          "four_days_back": 1.5496734776521102,
+          "neighbors": -5.392027917273812,
+          "hot_16": -0.8964333010319769
+        },
+        "model": {
+          "pool_hit_sum": 2407,
+          "pool_mean": 1.2420020639834881,
+          "top1": null,
+          "pool_3plus": 198,
+          "pool_4plus": 25,
+          "pool_5plus": 1,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "frequency": {
+          "pool_hit_sum": 2384,
+          "pool_mean": 1.2301341589267285,
+          "top1": null,
+          "pool_3plus": 156,
+          "pool_4plus": 16,
+          "pool_5plus": 2,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "uniform": {
+          "pool_hit_sum": 2373.061224489796,
+          "pool_mean": 1.2244897959183674,
+          "top1": null,
+          "pool_3plus": 174.94449755345752,
+          "pool_4plus": 22.9569542391004,
+          "pool_5plus": 1.3911541742254045,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        }
+      },
+      "shuffled": {
+        "start": "2014-06-26",
+        "end": "2026-11-10",
+        "dates": 1938,
+        "draws": 1938,
+        "log_e": -0.6752812791887032,
+        "peak_log_e": 0.22688294682172988,
+        "peak_date": "2016-02-16",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": 0.21821989789312765,
+          "two_days_back": -1.8416295540408558,
+          "four_days_back": -0.8793629642033242,
+          "neighbors": -4.790574322476563,
+          "hot_16": -1.5209386281968182
+        }
+      }
+    },
+    {
+      "key": "es_primitiva",
+      "name": "Spania · La Primitiva",
+      "csv": "_ISTORIC/externe/spania_la_primitiva_6din49.csv",
+      "csv_sha256": "d6f1028f035701a41abdaf8f993b3e524f4f3b68877e5281394a8ad61fa2c599",
+      "history_draws": 4213,
+      "history_dates": 4213,
+      "universe": 49,
+      "draw_size": 6,
+      "pool_size": 10,
+      "scheme": null,
+      "real": {
+        "start": "2016-10-15",
+        "end": "2026-11-09",
+        "dates": 1260,
+        "draws": 1260,
+        "log_e": -2.768532578649149,
+        "peak_log_e": 0.06854349423452549,
+        "peak_date": "2016-11-19",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -5.823754286436392,
+          "two_days_back": -1.0910548070161965,
+          "four_days_back": -1.2740134961321952,
+          "neighbors": -6.581721284136455,
+          "hot_16": -7.942464657929693
+        },
+        "model": {
+          "pool_hit_sum": 1567,
+          "pool_mean": 1.2436507936507937,
+          "top1": null,
+          "pool_3plus": 121,
+          "pool_4plus": 10,
+          "pool_5plus": 0,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "frequency": {
+          "pool_hit_sum": 1531,
+          "pool_mean": 1.215079365079365,
+          "top1": null,
+          "pool_3plus": 116,
+          "pool_4plus": 16,
+          "pool_5plus": 1,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "uniform": {
+          "pool_hit_sum": 1542.857142857143,
+          "pool_mean": 1.2244897959183674,
+          "top1": null,
+          "pool_3plus": 113.74100460131912,
+          "pool_4plus": 14.925573963501808,
+          "pool_5plus": 0.9044655621898915,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        }
+      },
+      "shuffled": {
+        "start": "2016-10-15",
+        "end": "2026-11-09",
+        "dates": 1260,
+        "draws": 1260,
+        "log_e": -1.2678840640517572,
+        "peak_log_e": 0.15191437687889578,
+        "peak_date": "2016-12-24",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -1.4034665544654186,
+          "two_days_back": -1.3999343434736655,
+          "four_days_back": -0.6507325137965526,
+          "neighbors": -0.5924272607006235,
+          "hot_16": -0.9818554080351486
+        }
+      }
+    },
+    {
+      "key": "at_lotto",
+      "name": "Austria · Lotto 6 aus 45",
+      "csv": "_ISTORIC/externe/austria_lotto_6aus45.csv",
+      "csv_sha256": "21a5f79fe47739b35949e7bddbbb22693ece5583deb21fb1a900d360b4aa661a",
+      "history_draws": 3701,
+      "history_dates": 3701,
+      "universe": 45,
+      "draw_size": 6,
+      "pool_size": 10,
+      "scheme": null,
+      "real": {
+        "start": "2017-01-25",
+        "end": "2026-11-08",
+        "dates": 1106,
+        "draws": 1106,
+        "log_e": -1.3185892285727847,
+        "peak_log_e": 0.8548750786670956,
+        "peak_date": "2020-08-19",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -1.450751612661952,
+          "two_days_back": -1.01547126718556,
+          "four_days_back": -0.9992053042691628,
+          "neighbors": -8.30905457001832,
+          "hot_16": -3.0895845674355855
+        },
+        "model": {
+          "pool_hit_sum": 1402,
+          "pool_mean": 1.267631103074141,
+          "top1": null,
+          "pool_3plus": 109,
+          "pool_4plus": 13,
+          "pool_5plus": 1,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "frequency": {
+          "pool_hit_sum": 1579,
+          "pool_mean": 1.4276672694394212,
+          "top1": null,
+          "pool_3plus": 150,
+          "pool_4plus": 32,
+          "pool_5plus": 1,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "uniform": {
+          "pool_hit_sum": 1474.6666666666665,
+          "pool_mean": 1.3333333333333333,
+          "top1": null,
+          "pool_3plus": 124.84061259217243,
+          "pool_4plus": 18.19285309132161,
+          "pool_5plus": 1.2261640798226163,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        }
+      },
+      "shuffled": {
+        "start": "2017-01-25",
+        "end": "2026-11-08",
+        "dates": 1106,
+        "draws": 1106,
+        "log_e": -0.6729228194010927,
+        "peak_log_e": 0.12216931596299269,
+        "peak_date": "2017-07-26",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -0.16256883646744097,
+          "two_days_back": -1.01324075430017,
+          "four_days_back": -1.5450968731879102,
+          "neighbors": -1.1972106357550572,
+          "hot_16": -1.2135656604727798
+        }
+      }
+    },
+    {
+      "key": "be_lotto",
+      "name": "Belgia · Lotto",
+      "csv": "_ISTORIC/externe/belgia_lotto_6din45.csv",
+      "csv_sha256": "6ed0d88f9d7223b9cabe047fef2cc8b8dc54991c89d3cd4f6ecd5e9bec00f6c6",
+      "history_draws": 1576,
+      "history_dates": 1576,
+      "universe": 45,
+      "draw_size": 6,
+      "pool_size": 10,
+      "scheme": null,
+      "real": {
+        "start": "2022-05-14",
+        "end": "2026-11-04",
+        "dates": 468,
+        "draws": 468,
+        "log_e": -0.7182362982029065,
+        "peak_log_e": 0.5830216280259339,
+        "peak_date": "2023-02-11",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -0.8716427013952185,
+          "two_days_back": -0.25935839169888913,
+          "four_days_back": -1.4061986734309448,
+          "neighbors": -2.344372797103175,
+          "hot_16": 0.26295201044576993
+        },
+        "model": {
+          "pool_hit_sum": 629,
+          "pool_mean": 1.3440170940170941,
+          "top1": null,
+          "pool_3plus": 58,
+          "pool_4plus": 6,
+          "pool_5plus": 1,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "frequency": {
+          "pool_hit_sum": 637,
+          "pool_mean": 1.3611111111111112,
+          "top1": null,
+          "pool_3plus": 47,
+          "pool_4plus": 8,
+          "pool_5plus": 1,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "uniform": {
+          "pool_hit_sum": 624.0,
+          "pool_mean": 1.3333333333333333,
+          "top1": null,
+          "pool_3plus": 52.825865002836075,
+          "pool_4plus": 7.698241633579126,
+          "pool_5plus": 0.5188470066518847,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        }
+      },
+      "shuffled": {
+        "start": "2022-05-14",
+        "end": "2026-11-04",
+        "dates": 468,
+        "draws": 468,
+        "log_e": 0.4418665864229732,
+        "peak_log_e": 2.0131416689212123,
+        "peak_date": "2024-07-31",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -1.7073182195446104,
+          "two_days_back": 0.6350714259891294,
+          "four_days_back": -0.013667956769757895,
+          "neighbors": -2.9254563887756992,
+          "hot_16": 0.212400420993413
+        }
+      }
+    },
+    {
+      "key": "hu_hatos",
+      "name": "Ungaria · Hatoslottó",
+      "csv": "_ISTORIC/externe/ungaria_hatoslotto_6din45.csv",
+      "csv_sha256": "9321793299915fb246a7c07ccf3818e591d6ca8df0a96f24159c67aa90c778f6",
+      "history_draws": 1863,
+      "history_dates": 1863,
+      "universe": 45,
+      "draw_size": 6,
+      "pool_size": 10,
+      "scheme": null,
+      "real": {
+        "start": "2017-06-04",
+        "end": "2026-11-08",
+        "dates": 555,
+        "draws": 555,
+        "log_e": -0.6031180119129301,
+        "peak_log_e": 0.5896085202601785,
+        "peak_date": "2020-11-22",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -0.2986268786084272,
+          "two_days_back": -0.6106281614065006,
+          "four_days_back": 0.08243550702546969,
+          "neighbors": -4.917648787016984,
+          "hot_16": -0.8673973952841157
+        },
+        "model": {
+          "pool_hit_sum": 756,
+          "pool_mean": 1.3621621621621622,
+          "top1": null,
+          "pool_3plus": 74,
+          "pool_4plus": 8,
+          "pool_5plus": 0,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "frequency": {
+          "pool_hit_sum": 753,
+          "pool_mean": 1.3567567567567567,
+          "top1": null,
+          "pool_3plus": 75,
+          "pool_4plus": 8,
+          "pool_5plus": 1,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "uniform": {
+          "pool_hit_sum": 740.0,
+          "pool_mean": 1.3333333333333333,
+          "top1": null,
+          "pool_3plus": 62.646057855927396,
+          "pool_4plus": 9.129325014180374,
+          "pool_5plus": 0.61529933481153,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        }
+      },
+      "shuffled": {
+        "start": "2017-06-04",
+        "end": "2026-11-08",
+        "dates": 555,
+        "draws": 555,
+        "log_e": -1.3964625153720136,
+        "peak_log_e": 0.800718985639489,
+        "peak_date": "2020-06-14",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -1.9695071374043136,
+          "two_days_back": -1.7981142448502383,
+          "four_days_back": 1.2144843505425524,
+          "neighbors": -5.432694879692239,
+          "hot_16": -1.629045683910034
+        }
+      }
+    },
+    {
+      "key": "cz_sportka",
+      "name": "Cehia · Sportka",
+      "csv": "_ISTORIC/externe/cehia_sportka_6din49.csv",
+      "csv_sha256": "8c2b8248ca7e8b10458e4efc16f142e42bddde244416e143d4a5b3bd4b96558e",
+      "history_draws": 7658,
+      "history_dates": 3829,
+      "universe": 49,
+      "draw_size": 6,
+      "pool_size": 10,
+      "scheme": null,
+      "real": {
+        "start": "2019-03-31",
+        "end": "2026-11-08",
+        "dates": 1144,
+        "draws": 2288,
+        "log_e": 0.572928772242217,
+        "peak_log_e": 0.840418666007338,
+        "peak_date": "2026-01-11",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -1.323921093602325,
+          "two_days_back": -0.19284547361480964,
+          "four_days_back": -0.32483402563263913,
+          "neighbors": -2.6494724898074793,
+          "hot_16": 0.8149092954432356
+        },
+        "model": {
+          "pool_hit_sum": 2817,
+          "pool_mean": 1.2312062937062938,
+          "top1": null,
+          "pool_3plus": 211,
+          "pool_4plus": 29,
+          "pool_5plus": 0,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "frequency": {
+          "pool_hit_sum": 2818,
+          "pool_mean": 1.2316433566433567,
+          "top1": null,
+          "pool_3plus": 203,
+          "pool_4plus": 23,
+          "pool_5plus": 1,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "uniform": {
+          "pool_hit_sum": 2801.6326530612246,
+          "pool_mean": 1.2244897959183674,
+          "top1": null,
+          "pool_3plus": 206.53922105382392,
+          "pool_4plus": 27.10294700673979,
+          "pool_5plus": 1.642394608167041,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        }
+      },
+      "shuffled": {
+        "start": "2019-03-31",
+        "end": "2026-11-08",
+        "dates": 1144,
+        "draws": 2288,
+        "log_e": -0.44570434376524454,
+        "peak_log_e": 0.5016349977588,
+        "peak_date": "2019-09-29",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -1.9454941283836105,
+          "two_days_back": -2.418417910257621,
+          "four_days_back": -0.7695288765911408,
+          "neighbors": -3.265523354538498,
+          "hot_16": -0.30338729552944216
+        }
+      }
+    },
+    {
+      "key": "sk_loto",
+      "name": "Slovacia · Loto",
+      "csv": "_ISTORIC/externe/slovacia_loto_6din49.csv",
+      "csv_sha256": "a94b885d12211dd4ffbb73156cc072954f97f0ec2930f8c453e6cb7794daa5a7",
+      "history_draws": 5202,
+      "history_dates": 2601,
+      "universe": 49,
+      "draw_size": 6,
+      "pool_size": 10,
+      "scheme": null,
+      "real": {
+        "start": "2020-04-19",
+        "end": "2026-11-08",
+        "dates": 776,
+        "draws": 1552,
+        "log_e": -0.1427550354559755,
+        "peak_log_e": 0.784565009373312,
+        "peak_date": "2022-05-11",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -0.46774598227287717,
+          "two_days_back": 0.008387641743398903,
+          "four_days_back": -0.832424800337651,
+          "neighbors": -0.3054791544120649,
+          "hot_16": -1.1833148761926036
+        },
+        "model": {
+          "pool_hit_sum": 1942,
+          "pool_mean": 1.2512886597938144,
+          "top1": null,
+          "pool_3plus": 149,
+          "pool_4plus": 27,
+          "pool_5plus": 1,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "frequency": {
+          "pool_hit_sum": 1887,
+          "pool_mean": 1.2158505154639174,
+          "top1": null,
+          "pool_3plus": 138,
+          "pool_4plus": 23,
+          "pool_5plus": 0,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "uniform": {
+          "pool_hit_sum": 1900.4081632653063,
+          "pool_mean": 1.2244897959183674,
+          "top1": null,
+          "pool_3plus": 140.10003106448198,
+          "pool_4plus": 18.384516501075243,
+          "pool_5plus": 1.1140718670783425,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        }
+      },
+      "shuffled": {
+        "start": "2020-04-19",
+        "end": "2026-11-08",
+        "dates": 776,
+        "draws": 1552,
+        "log_e": -0.7777067951702755,
+        "peak_log_e": 0.5895499714232256,
+        "peak_date": "2025-01-05",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -0.01372750143380142,
+          "two_days_back": -1.9510834276051938,
+          "four_days_back": -0.9643456090419246,
+          "neighbors": 0.8255699914527951,
+          "hot_16": 0.07681872789427721
+        }
+      }
+    },
+    {
+      "key": "bg_toto2",
+      "name": "Bulgaria · Toto 2 6/49",
+      "csv": "_ISTORIC/externe/bulgaria_toto2_6din49.csv",
+      "csv_sha256": "8232ab6cfdc2b44c87d7ed389ddf8b076a30d7abbd555af0a9b628a8b5df4ed6",
+      "history_draws": 710,
+      "history_dates": 710,
+      "universe": 49,
+      "draw_size": 6,
+      "pool_size": 10,
+      "scheme": null,
+      "real": {
+        "start": "2024-10-24",
+        "end": "2026-11-08",
+        "dates": 209,
+        "draws": 209,
+        "log_e": -0.4966938968855925,
+        "peak_log_e": 0.0,
+        "peak_date": null,
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -0.1908595809966302,
+          "two_days_back": 1.1509225283656535,
+          "four_days_back": 0.6004747511917976,
+          "neighbors": -3.256605476362013,
+          "hot_16": 0.7883499190153769
+        },
+        "model": {
+          "pool_hit_sum": 264,
+          "pool_mean": 1.263157894736842,
+          "top1": null,
+          "pool_3plus": 27,
+          "pool_4plus": 3,
+          "pool_5plus": 0,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "frequency": {
+          "pool_hit_sum": 232,
+          "pool_mean": 1.1100478468899522,
+          "top1": null,
+          "pool_3plus": 15,
+          "pool_4plus": 1,
+          "pool_5plus": 0,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "uniform": {
+          "pool_hit_sum": 255.9183673469388,
+          "pool_mean": 1.2244897959183674,
+          "top1": null,
+          "pool_3plus": 18.866563461647377,
+          "pool_4plus": 2.475749966961808,
+          "pool_5plus": 0.1500264305537201,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        }
+      },
+      "shuffled": {
+        "start": "2024-10-24",
+        "end": "2026-11-08",
+        "dates": 209,
+        "draws": 209,
+        "log_e": -2.7206682612181288,
+        "peak_log_e": 0.002029675768056155,
+        "peak_date": "2024-11-03",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -3.3132286977568413,
+          "two_days_back": -1.4757862188010376,
+          "four_days_back": -0.633983038802597,
+          "neighbors": -1.9547552945979463,
+          "hot_16": -1.1904786789598847
+        }
+      }
+    },
+    {
+      "key": "eu_euromillions",
+      "name": "EuroMillions · EuroMillions",
+      "csv": "_ISTORIC/externe/euromillions_5din50_stele.csv",
+      "csv_sha256": "818aa7f89acad9d1c605cbcef30e921f62631b7f8c9e3aa4e2ea58c3f711e0d8",
+      "history_draws": 1997,
+      "history_dates": 1997,
+      "universe": 50,
+      "draw_size": 5,
+      "pool_size": 10,
+      "scheme": null,
+      "real": {
+        "start": "2021-03-02",
+        "end": "2026-11-10",
+        "dates": 595,
+        "draws": 595,
+        "log_e": -3.1712360450062342,
+        "peak_log_e": 0.014047476642184949,
+        "peak_date": "2021-03-02",
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -0.529190721234989,
+          "two_days_back": -0.5919650919772178,
+          "four_days_back": -4.356181030183081,
+          "neighbors": -4.900243244017264,
+          "hot_16": -0.18614804466042212
+        },
+        "model": {
+          "pool_hit_sum": 595,
+          "pool_mean": 1.0,
+          "top1": null,
+          "pool_3plus": 35,
+          "pool_4plus": 1,
+          "pool_5plus": 0,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "frequency": {
+          "pool_hit_sum": 623,
+          "pool_mean": 1.0470588235294118,
+          "top1": null,
+          "pool_3plus": 38,
+          "pool_4plus": 3,
+          "pool_5plus": 0,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        },
+        "uniform": {
+          "pool_hit_sum": 595.0,
+          "pool_mean": 1.0,
+          "top1": null,
+          "pool_3plus": 28.714880401744416,
+          "pool_4plus": 2.429694727104533,
+          "pool_5plus": 0.07076780758556891,
+          "ticket_3plus": null,
+          "ticket_4plus": null,
+          "ticket_5plus": null
+        }
+      },
+      "shuffled": {
+        "start": "2021-03-02",
+        "end": "2026-11-10",
+        "dates": 595,
+        "draws": 595,
+        "log_e": -0.4935740874877963,
+        "peak_log_e": 0.0,
+        "peak_date": null,
+        "first_crossing": null,
+        "expert_log_e": {
+          "previous_day": -0.2947646766797168,
+          "two_days_back": -0.3917786212948583,
+          "four_days_back": -1.0973699347357395,
+          "neighbors": -3.7351873563682516,
+          "hot_16": -0.8433124352646023
+        }
+      }
+    }
+  ],
+  "positive_control": {
+    "start": "2001-02-28",
+    "end": "2001-08-22",
+    "dates": 176,
+    "draws": 176,
+    "log_e": 689.3336741561943,
+    "peak_log_e": 689.3336741561943,
+    "peak_date": "2001-08-22",
+    "first_crossing": "2001-03-01",
+    "expert_log_e": {
+      "previous_day": 689.3336741561943,
+      "two_days_back": 141.1907987996592,
+      "four_days_back": 7.484730865224701,
+      "neighbors": 20.757031842928093,
+      "hot_16": 43.12902367344913
+    },
+    "model": {
+      "pool_hit_sum": 557,
+      "pool_mean": 3.164772727272727,
+      "top1": null,
+      "pool_3plus": 175,
+      "pool_4plus": 30,
+      "pool_5plus": 0,
+      "ticket_3plus": null,
+      "ticket_4plus": null,
+      "ticket_5plus": null
+    },
+    "frequency": {
+      "pool_hit_sum": 197,
+      "pool_mean": 1.1193181818181819,
+      "top1": null,
+      "pool_3plus": 14,
+      "pool_4plus": 3,
+      "pool_5plus": 1,
+      "ticket_3plus": null,
+      "ticket_4plus": null,
+      "ticket_5plus": null
+    },
+    "uniform": {
+      "pool_hit_sum": 193.95918367346937,
+      "pool_mean": 1.1020408163265305,
+      "top1": null,
+      "pool_3plus": 11.746795295361437,
+      "pool_4plus": 1.3014404651777454,
+      "pool_5plus": 0.06449055107704506,
+      "ticket_3plus": null,
+      "ticket_4plus": null,
+      "ticket_5plus": null
+    }
+  },
+  "uniform_control": {
+    "start": "2001-02-28",
+    "end": "2001-08-22",
+    "dates": 176,
+    "draws": 176,
+    "log_e": -0.07070608488461594,
+    "peak_log_e": 0.5709483456586888,
+    "peak_date": "2001-05-29",
+    "first_crossing": null,
+    "expert_log_e": {
+      "previous_day": -2.6026054014074,
+      "two_days_back": -2.141341973707899,
+      "four_days_back": 0.016017130822517663,
+      "neighbors": 1.20275548222471,
+      "hot_16": 0.015851513411504814
+    },
+    "model": {
+      "pool_hit_sum": 196,
+      "pool_mean": 1.1136363636363635,
+      "top1": null,
+      "pool_3plus": 16,
+      "pool_4plus": 1,
+      "pool_5plus": 0,
+      "ticket_3plus": null,
+      "ticket_4plus": null,
+      "ticket_5plus": null
+    },
+    "frequency": {
+      "pool_hit_sum": 208,
+      "pool_mean": 1.1818181818181819,
+      "top1": null,
+      "pool_3plus": 12,
+      "pool_4plus": 1,
+      "pool_5plus": 0,
+      "ticket_3plus": null,
+      "ticket_4plus": null,
+      "ticket_5plus": null
+    },
+    "uniform": {
+      "pool_hit_sum": 193.95918367346937,
+      "pool_mean": 1.1020408163265305,
+      "top1": null,
+      "pool_3plus": 11.746795295361437,
+      "pool_4plus": 1.3014404651777454,
+      "pool_5plus": 0.06449055107704506,
+      "ticket_3plus": null,
+      "ticket_4plus": null,
+      "ticket_5plus": null
+    }
+  }
+}

@@ -28,6 +28,8 @@ _TIME_ZONE = ZoneInfo("Europe/Bucharest")
 _ONLINE_CLOSE = time(15, 30)
 # https://www.loto.ro/?page_id=1066
 _WEEKDAYS = {3, 6}
+# Loteria Română, https://www.loto.ro/?p=24298. Agencies are open but no draw takes place.
+RO_NO_DRAW_DAYS = frozenset({date(2026, 12, 27)})
 _SCHEMA = 1
 _DB_SCHEMA = 3
 _RECENT_DRAW_DAYS = 31
@@ -88,7 +90,8 @@ def draw_target(captured, history_day, *, requested=None, schedule=None):
     schedule = schedule or {}
 
     def cutoff(day):
-        close = schedule.get(day, _ONLINE_CLOSE if day.weekday() in _WEEKDAYS else None)
+        regular = day.weekday() in _WEEKDAYS and day not in RO_NO_DRAW_DAYS
+        close = schedule.get(day, _ONLINE_CLOSE if regular else None)
         return datetime.combine(day, close, _TIME_ZONE) if close is not None else None
 
     if requested is not None:
@@ -329,7 +332,12 @@ def _snapshot(plan, settings, captured, known_days, build, target_day=None, sche
     history_day = _day(forecast.get("date"))
     last_known = max(history_day, _day(known_days.get(plan["game"], history_day)))
     selected, close = draw_target(captured, last_known, requested=target_day, schedule=schedule)
+    if forecast.get("target_day") is not None and forecast["target_day"] != selected.isoformat():
+        raise ValueError("Tragerea pentru care s-a calculat prețul s-a schimbat. Regenerează biletele.")
     expanded = expand_plan(plan)
+    used_lookback = (plan.get("evaluation") or {}).get("lookback")
+    if used_lookback is not None and "lookback" in settings and settings["lookback"] != used_lookback:
+        settings = {**settings, "requested_lookback": settings["lookback"], "lookback": used_lookback}
     support = {
         "schema": _SCHEMA,
         "evaluation_contract_version": CONTRACT_VERSION,

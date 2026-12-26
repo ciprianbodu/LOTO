@@ -49,6 +49,16 @@ def validation_path(country: str):
     )
 
 
+def add_patterns(result, key, study=None):
+    """Keep the diagnostic separate from policy selection and tied to the same CSV."""
+    from loto_enterprise.benchmark.pattern_probabilities import pattern_study
+
+    report = pattern_study(key) if study is None else study
+    if report["key"] != key or report["sha256"] != result["sha256"] or report["end"] != result["end"]:
+        raise ValueError("Istoricul s-a schimbat între validarea cronologică și analiza tiparelor.")
+    result["patterns"] = report
+
+
 def run_validation(country: str, run_id: str, scheme_codes: dict) -> None:
     """Evaluate only the country benchmarked, using its launch-time LR codes."""
     from loto_enterprise.benchmark.methods import require_complete_catalog
@@ -85,6 +95,7 @@ def run_validation(country: str, run_id: str, scheme_codes: dict) -> None:
             result["best_policy"] = select_best(
                 result["arms"], second_urn=second_urn, official_scheme=official,
             )
+            add_patterns(result, key)
             results[key] = result
         except Exception as exc:
             logger.exception("Validarea cronologică a eșuat pentru %s", key)

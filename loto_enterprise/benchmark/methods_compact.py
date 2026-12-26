@@ -14,8 +14,8 @@ from .methods_common import indicator, make_registry
 _MAX_DAYS = 384
 
 
-def _daily_rates(draws_2d, max_num, history_cutoffs):
-    """Build up to 384 complete daily observations and the fair inclusion rate."""
+def _daily_rates(draws_2d, max_num, history_cutoffs, *, all_days=False):
+    """Build daily observations, keeping only the last 384 for a single forecast."""
     if (
         isinstance(max_num, (bool, np.bool_))
         or not isinstance(max_num, (int, np.integer))
@@ -47,7 +47,8 @@ def _daily_rates(draws_2d, max_num, history_cutoffs):
     if not n:
         return np.empty((0, max_num), dtype=float), fair
 
-    starts = starts[-_MAX_DAYS:]
+    if not all_days:
+        starts = starts[-_MAX_DAYS:]
     recent = draws[starts[0] :]
     if (
         recent.dtype.kind not in "iuf"
@@ -75,6 +76,12 @@ def _scores(values):
 def score_compact_multiscale_shrink(draws_2d, max_num, *, history_cutoffs=None):
     """Shrink three disjoint frequency estimates according to their cross-ball dispersion."""
     rates, fair = _daily_rates(draws_2d, max_num, history_cutoffs)
+    return _multiscale_scores(rates, fair)
+
+
+def _multiscale_scores(rates, fair):
+    """Score only the last 384 days of the supplied training prefix."""
+    max_num = rates.shape[1]
     score = np.full(max_num, fair)
     displacement = np.zeros(max_num)
     total_weight = 0

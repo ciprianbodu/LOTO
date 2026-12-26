@@ -241,7 +241,7 @@ def test_full_validation_is_reused_after_restart_with_original_time(monkeypatch)
     cache = ValidationReuse(entry["settings"], entry)
     assert cache.lookup(None, None, SimpleNamespace(audit={"history_sha256": "9" * 64}),
                         SimpleNamespace(complete=True)) is None
-    for field in ("fallback_draws", "provisional_draws"):
+    for field in ("fallback_draws", "provisional_draws", "low_confidence_draws"):
         result = {**entry["result"], "summary": {**entry["result"]["summary"], field: 1}}
         assert cache.receipt(result) is None
 

@@ -200,7 +200,13 @@ def _reusable_decision(config, records, target, history_rows, reference_members)
     return {
         "members": [{"method": method, "weight": weight / total} for method, weight in weighted],
         "target": target,
-        "fallback": bool(config.get("fallback") or config.get("low_confidence") or len(weighted) != len(selected)),
+        # A weak result is still a measured decision. Only a replacement or a
+        # lost member constitutes a fallback in the subsequent fixed replay.
+        "fallback": bool(config.get("fallback") or len(weighted) != len(selected)),
+        "low_confidence": bool(config.get("low_confidence")),
+        "qualified_methods": [] if config.get("low_confidence") else list(
+            config.get("ranked_methods", [method for method, _ in weighted])
+        ),
         "evaluated": min(samples[method][widest] for method, _ in weighted),
         "folds": sorted(common),
         "history_rows": history_rows,
@@ -302,7 +308,8 @@ def _bench_urn(
         if calendar else "Istoricul nu are date calendaristice. Metodele folosesc numai rândurile anterioare, în ordinea fișierului. "
     )
     output.update(
-        rows=widest, method=method, fallback=bool(reusable and reusable["fallback"]), decision=reusable,
+        rows=widest, method=method, fallback=bool(reusable and reusable["fallback"]),
+        low_confidence=bool(reusable and reusable["low_confidence"]), decision=reusable,
         folds=[pct for pct, _ in windows],
         protocol=(
             "Clasamentul arată fereastra cea mai lungă. Decizia folosește toate ferestrele disponibile. "

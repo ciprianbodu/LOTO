@@ -15,6 +15,7 @@ from loto_enterprise.core.lotteries import require_lottery
 from loto_enterprise.core.lr_ticket_experts import ONLINE_TICKET_EXPERTS
 from lr_walk_forward_run import cancel_lr_walk_forward, lr_walk_forward_progress, lr_walk_forward_snapshot
 from ui_lr_portfolio import lr_layout_label
+from ui_lr_rebench import lr_selection_flags, lr_selection_note
 from ui_shared import report_restricted_range
 
 logger = logging.getLogger(__name__)
@@ -133,6 +134,40 @@ def _ball_slot(field):
             .replace("FIELD", field).replace("HIT_STYLE", _HIT_STYLE))
 
 
+_SELECTION_ROLES = {
+    "selected_method": "Urna principală",
+    "joker_selection": "Urna 2 Joker",
+    "direct_selection": "Pool direct exclus",
+    "direct_joker_selection": "Urna 2 Joker, pool direct exclus",
+}
+
+
+def lr_validation_notes(summary, replay_policy):
+    """Count draws once per flag, even if several urns used the same fallback."""
+    total = summary["evaluated"]
+    fallback, low = summary.get("fallback_draws"), summary.get("low_confidence_draws")
+    notes = []
+    if type(low) is not int:
+        if type(fallback) is int:
+            notes.append(f"Raport vechi · {fallback} din {total} extrageri cu marcaj comun. "
+                         "Raportul nu separă rezerva de încrederea scăzută.")
+    else:
+        for field, title in (("fallback", "Metodă de rezervă"), ("low_confidence", "Încredere scăzută")):
+            marked = summary.get(f"{field}_draws")
+            if type(marked) is not int:
+                continue
+            counts = summary.get(f"{field}_by_role") or {}
+            details = [f"{label} {counts[role]}" for role, label in _SELECTION_ROLES.items() if counts.get(role)]
+            line = f"{title} · {marked} din {total} extrageri jucate."
+            if details:
+                line += " " + " · ".join(details) + "."
+            notes.append(line)
+    if notes and (fallback or low) and replay_policy == "fixed":
+        notes.append("Metoda a fost aleasă o singură dată înaintea testului. "
+                     "Același marcaj se poate repeta la toate extragerile.")
+    return notes
+
+
 def _draw_table(draws, inverse, joker, *, game=None, expansion=None, history_hash=None, objective=None):
     from weakref import finalize
     from nicegui import run
@@ -149,8 +184,10 @@ def _draw_table(draws, inverse, joker, *, game=None, expansion=None, history_has
             fields.append(("excluded_jokers", "Bile Joker excluse"))
         fields.extend([("joker_hit", "Bila în pool"), ("ticket_joker_hit", "Joker și cel puțin un număr pe aceeași variantă")])
     fields.extend([("objective_hit", "Obiectiv atins"), ("training_rows", "Extrageri anterioare")])
-    if any(draw.get("selected_method") for draw in draws):
-        fields.append(("selected_method", "Metodă folosită"))
+    roles = [role for role in _SELECTION_ROLES if any(draw.get(role) for draw in draws)]
+    for role in roles:
+        label = "Metodă folosită" if role == "selected_method" else f"Metodă · {_SELECTION_ROLES[role]}"
+        fields.append((role, label))
     if any(draw.get("error") for draw in draws):
         fields.append(("error", "Motivul omiterii"))
     columns = [{"name": key, "field": key, "label": label, "align": "left"} for key, label in fields]
@@ -190,6 +227,12 @@ def _draw_table(draws, inverse, joker, *, game=None, expansion=None, history_has
             ("gross", "Câștig potențial brut sau stare"), ("prize_detail", "Detalii premiu"),
             ("prize_source", "Sursă premiu"), ("error", "Motivul omiterii"),
         ])
+        for role in roles:
+            label = _SELECTION_ROLES[role]
+            if role != "selected_method":
+                export_cols.append((role, f"Metodă · {label}"))
+            export_cols.extend(((f"{role}_fallback", f"Metodă de rezervă · {label}"),
+                                (f"{role}_low_confidence", f"Încredere scăzută · {label}")))
         writer.writerow([label for _, label in export_cols])
         for idx in reversed(indices):
             draw = draws[idx]
@@ -200,6 +243,10 @@ def _draw_table(draws, inverse, joker, *, game=None, expansion=None, history_has
             d = {**draw, "game": game, "history_hash": history_hash, "objective": objective,
                  "row_number": idx + 1, "gross": prize.text, "prize_detail": prize.detail,
                  "prize_source": prize.source_url}
+            for role in roles:
+                selection = draw.get(role)
+                if isinstance(selection, dict):
+                    d[f"{role}_fallback"], d[f"{role}_low_confidence"] = lr_selection_flags(selection)
             csv_row = []
             for key, _ in export_cols:
                 val = d.get(key)
@@ -207,7 +254,7 @@ def _draw_table(draws, inverse, joker, *, game=None, expansion=None, history_has
                     csv_row.append(_date(val))
                 elif key in ("numbers", "pool", "excluded_pool", "jokers", "excluded_jokers"):
                     csv_row.append(" ".join(map(str, val or ())))
-                elif key == "selected_method":
+                elif key in _SELECTION_ROLES:
                     csv_row.append((val or {}).get("method", "") if isinstance(val, dict) else (val or ""))
                 elif key in ("tickets", "prize_counts"):
                     csv_row.append("" if val is None else json.dumps(val, ensure_ascii=False, separators=(",", ":")))
@@ -240,8 +287,10 @@ def _draw_table(draws, inverse, joker, *, game=None, expansion=None, history_has
             draw = draws[index]
             row = {key: draw.get(key) if draw.get(key) is not None else "—" for key, _ in fields}
             row.update(id=index, date=_date(draw.get("date")))
-            if "selected_method" in row:
-                row["selected_method"] = (draw.get("selected_method") or {}).get("method", "—")
+            for role in roles:
+                selection = draw.get(role)
+                if isinstance(selection, dict):
+                    row[role] = (selection.get("method") or "—") + lr_selection_note(selection)
             for key in ("numbers", "pool", "excluded_pool", "jokers", "excluded_jokers"):
                 if key in row:
                     row[key] = _numbers(draw.get(key))
@@ -355,6 +404,105 @@ def _draw_table(draws, inverse, joker, *, game=None, expansion=None, history_has
     ui.timer(.35, refresh_details)
 
 
+def _is_simple(record):
+    tickets = (record or {}).get("tickets") or []
+    return bool(tickets and tickets[0] and tickets[0][0].get("code") is None)
+
+
+def _pct(hits, total):
+    return f"{100 * hits / total:.2f}%".replace(".", ",") if total else "—"
+
+
+def simple_history_section(record):
+    """Plain-language walk-forward history of the recommended simple variants."""
+    from loto_enterprise.core.lr_simple_auto import simple_label
+
+    evidence = record.get("walk_forward") or {}
+    summary = evidence.get("summary") or {}
+    total = summary.get("evaluated")
+    if not total:
+        return
+    lot = require_lottery(record["game"], "RO")
+    variants = sum(map(len, record["tickets"]))
+    with ui.column().classes("w-full min-w-0 gap-1"):
+        ui.label(f"{lot.name} · biletul recomandat · {variants} variante simple").classes(
+            "text-subtitle1 text-weight-bold")
+        if selected := evidence.get("selected"):
+            try:
+                ui.label(f"Metodă · {simple_label(selected)}").classes("text-caption")
+            except (KeyError, ValueError, TypeError):
+                pass
+        ui.label(
+            f"Cum se citește: pentru fiecare dintre cele {total} extrageri din perioada "
+            f"{_date(summary.get('first_date'))} – {_date(summary.get('last_date'))}, aplicația a construit "
+            f"cele {variants} variante cu aceeași regulă ca azi, folosind numai extragerile de dinainte. "
+            "Apoi a numărat câte numere extrase au fost pe cea mai bună variantă."
+        ).classes("text-body2")
+        rows = [
+            {"id": k, "threshold": f"{k}+ pe aceeași variantă", "draws": f"{summary[f'ticket_{k}plus']} din {total}",
+             "rate": _pct(summary[f"ticket_{k}plus"], total)}
+            for k in range(3, lot.pick_n + 1) if f"ticket_{k}plus" in summary
+        ]
+        ui.table(columns=[
+            {"name": "threshold", "field": "threshold", "label": "Prag", "align": "left"},
+            {"name": "draws", "field": "draws", "label": "Extrageri", "align": "left"},
+            {"name": "rate", "field": "rate", "label": "Procent", "align": "left"},
+        ], rows=rows, row_key="id").props('dense flat hide-bottom aria-label="Rezumat variante simple"').classes(
+            "w-full max-w-xl")
+        if (wins := summary.get("paid_winning_variants")) is not None:
+            ui.label(f"Variante premiate în simulare · {wins}.").classes("text-body2")
+        if lot.geo.second:
+            ui.label("La Joker, tabelul numără doar numerele principale. Bila Joker se verifică separat.").classes(
+                "text-caption")
+        ui.label("Aceeași perioadă a servit și la alegerea metodei, deci rezultatele sunt retrospective "
+                 "și nu garantează premii la extragerile viitoare.").classes("text-caption")
+        history = evidence.get("draw_history")
+        if not history:
+            ui.label("Lista pe extrageri apare după următoarea generare a biletelor (butonul verde).").classes(
+                "text-caption text-warning")
+            return
+        with ui.expansion(f"Extrageri verificate · {len(history)}", icon="list").classes("w-full min-w-0"):
+            counts = {k: sum(r["best"] >= k for r in history) for k in (3, 4)}
+            choice = ui.toggle({0: f"Toate ({len(history)})", 3: f"3+ ({counts[3]})", 4: f"4+ ({counts[4]})"},
+                               value=0).props("no-caps dense")
+            ui.label("Verde = număr extras aflat pe cea mai bună variantă.").classes("text-caption")
+
+            def table_rows():
+                picked = [r for r in history if r["best"] >= choice.value]
+                out = []
+                for index, r in enumerate(reversed(picked)):
+                    variant = set(r["variant"])
+                    drawn = set(r["numbers"])
+                    out.append({
+                        "id": index, "date": _date(r["date"]), "best": r["best"], "v3": r["v3"], "v4": r["v4"],
+                        "numbers_balls": _balls(r["numbers"], variant), "variant_balls": _balls(r["variant"], drawn),
+                    })
+                return out
+
+            table = ui.table(columns=[
+                {"name": "date", "field": "date", "label": "Extragere", "align": "left"},
+                {"name": "numbers", "field": "numbers", "label": "Numere extrase", "align": "left"},
+                {"name": "variant", "field": "variant", "label": "Cea mai bună variantă jucată atunci", "align": "left"},
+                {"name": "best", "field": "best", "label": "Numere pe acea variantă", "align": "left"},
+                {"name": "v3", "field": "v3", "label": "Variante cu 3+", "align": "left"},
+                {"name": "v4", "field": "v4", "label": "Variante cu 4+", "align": "left"},
+            ], rows=table_rows(), row_key="id", pagination={"rowsPerPage": 10}).props(
+                'dense flat aria-label="Extrageri verificate pentru variantele simple"').classes(
+                "w-full min-w-0 lr-range-table")
+            table.add_slot("body-cell", """
+                <q-td :props="props" :data-field="props.col.name">
+                  <span class="lt-sm lr-range-cell-label">{{ props.col.label }}</span>
+                  <span>{{ props.value }}</span>
+                </q-td>""")
+            for field in ("numbers", "variant"):
+                table.add_slot(f"body-cell-{field}", _ball_slot(field))
+
+            def refilter():
+                table.rows = table_rows()
+
+            choice.on_value_change(refilter)
+
+
 def _game_result(entry, *, comparison=None):
     settings = entry["settings"]
     result = entry.get("result") or {}
@@ -437,9 +585,9 @@ def _game_result(entry, *, comparison=None):
             ui.label(f"Variante câștigătoare · {wins}. Cost în perioada testată · {cost} lei. "
                      f"Variante plătite · {summary['paid_variants']}, dintre care "
                      f"{summary['duplicate_variants']} repetări în aceeași extragere.").classes("text-body2")
-        if summary.get("fallback_by_role") is not None:
-            ui.label(f"Metodă de rezervă în selecția biletului sau a pool-ului direct exclus · "
-                     f"{summary['fallback_draws']} din {n_played} extrageri jucate.").classes("text-body2")
+        policy = result.get("replay_policy", settings.get("replay_policy"))
+        for note in lr_validation_notes(summary, policy):
+            ui.label(note).classes("text-body2")
         if lot.bench_key_urna2:
             if summary.get("ticket_joker_evaluated") is not None:
                 ui.label(f"Urna 2 · bila extrasă în pool la {summary['joker_hits']} din {summary['joker_evaluated']} "
@@ -462,8 +610,7 @@ def _game_result(entry, *, comparison=None):
                         f"{m['method']} ({m['weight'] * 100:.0f}%)" if len(members) > 1 else m["method"]
                         for m in members
                     )
-                    fallback = " · metodă de rezervă" if decision.get("fallback") else ""
-                    ui.label(f"{title} · {names}{fallback}").classes("text-caption")
+                    ui.label(f"{title} · {names}{lr_selection_note(decision)}").classes("text-caption")
         if comparison:
             old, new = comparison["previous"], comparison["current"]
 
@@ -488,7 +635,7 @@ def _game_result(entry, *, comparison=None):
 
 
 def lr_walk_forward_panel(scope_text, start=None, *, depth_control=None, on_replay_change=None,
-                          initial_replay_policy="fixed", fixed_share_active=None):
+                          initial_replay_policy="fixed", fixed_share_active=None, latest_recommendations=None):
     """Display validation started by the LR recommendation workflow."""
     with ui.card().classes("w-full min-w-0 gap-2").props('id="lr-walk-forward" tabindex="-1"') as panel:
         ui.label("Validare walk-forward pentru selecția LR").classes("text-h6 text-weight-bold")
@@ -506,14 +653,40 @@ def lr_walk_forward_panel(scope_text, start=None, *, depth_control=None, on_repl
                     fixed_share_note = ui.label("Protocol de validare · selecție zilnică prin Fixed Share").classes("text-body2")
             cancel = ui.button("Anulează validarea", on_click=cancel_lr_walk_forward).props("outline no-caps")
         status = ui.label().classes("text-body2").props('role="status" aria-live="polite"')
+        simple_box = ui.column().classes("w-full min-w-0 gap-2")
         results = ui.column().classes("w-full min-w-0 gap-2")
     seen = None
     showed_latest = False
+    shown_recommendations = object()
+
+    def recommended():
+        try:
+            records = latest_recommendations() if latest_recommendations is not None else None
+        except (KeyError, TypeError, ValueError):
+            records = None
+        return [r for r in records or () if isinstance(r, dict) and r.get("tickets")]
 
     def refresh():
-        nonlocal seen, showed_latest
+        nonlocal seen, showed_latest, shown_recommendations
         if panel.is_deleted:
             return
+        records = recommended()
+        signature = tuple((r.get("game"), r.get("captured_at"), r.get("id")) for r in records)
+        if signature != shown_recommendations:
+            shown_recommendations = signature
+            # The LR results below depend on which ticket type was recommended.
+            seen, showed_latest = None, False
+            simple_box.clear()
+            simple = [r for r in records if _is_simple(r)]
+            if simple:
+                with simple_box:
+                    ui.label("Istoric walk-forward · biletele recomandate").classes("text-subtitle1 text-weight-bold")
+                    for record in simple:
+                        try:
+                            simple_history_section(record)
+                        except (KeyError, TypeError, ValueError) as exc:
+                            logger.warning("Istoric variante simple incomplet: %s", exc)
+                            ui.label("Istoricul variantelor simple nu poate fi afișat.").classes("text-warning")
         scope.set_text(scope_text())
         if fixed_share_note is not None:
             daily_required = bool(fixed_share_active())
@@ -539,10 +712,23 @@ def lr_walk_forward_panel(scope_text, start=None, *, depth_control=None, on_repl
             results.clear()
             with results:
                 finished = datetime.fromisoformat(latest["finished_at"]).strftime("%d.%m.%Y, %H:%M")
-                ui.label(f"Ultima validare walk-forward · {finished}").classes("text-subtitle1 text-weight-bold")
+                simple_games = {r["game"] for r in records if _is_simple(r)}
+                title = ("Reper Auto · validarea schemei reduse" if simple_games
+                         else "Ultima validare walk-forward")
+                ui.label(f"{title} · {finished}").classes("text-subtitle1 text-weight-bold")
                 for entry in latest["entries"]:
                     try:
-                        _game_result(entry, comparison=latest.get("layout_comparisons", {}).get(entry["game"]))
+                        comparison = latest.get("layout_comparisons", {}).get(entry["game"])
+                        if entry["game"] in simple_games:
+                            label = lr_layout_label(entry["settings"], entry.get("result") or {})
+                            with ui.expansion(f"{entry['name']} · {label} · nu este biletul recomandat",
+                                              icon="compare_arrows").classes("w-full min-w-0"):
+                                ui.label("Auto a comparat variantele simple cu această schemă redusă și a ales "
+                                         "variantele simple. Detaliile de mai jos privesc numai schema redusă "
+                                         "folosită ca reper.").classes("text-body2")
+                                _game_result(entry, comparison=comparison)
+                        else:
+                            _game_result(entry, comparison=comparison)
                     except (KeyError, TypeError, ValueError) as exc:
                         logger.warning("Raport walk-forward LR incomplet: %s", exc)
                         ui.label("Rezultatul salvat pentru acest joc nu poate fi afișat.").classes("text-warning")

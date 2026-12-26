@@ -29,6 +29,41 @@ _POLICIES = (
 )
 
 
+def _pattern_summary(study, picks):
+    odds = study["probabilities"]
+    top = sorted(range(len(odds)), key=lambda i: (-odds[i], i))[:picks]
+    signal = study["signal"]
+    ui.label(
+        "Tipare probabilistice · " + (
+            "prag statistic atins, necesită confirmare pe date noi" if signal
+            else "fără avantaj predictiv demonstrat față de extragerea uniformă"
+        )
+    ).classes("text-subtitle2")
+    ui.label(
+        f"Test separat pe {study['n']} extrageri din {study['start']} până la {study['end']}. "
+        f"Scor Brier (mai mic este mai bun) · model {study['brier']:.7f} · "
+        f"uniform {study['uniform_brier']:.7f}."
+    ).classes("text-caption")
+    ui.label(
+        f"Modelul combină frecvențele, tranzițiile și reaparițiile. Pragul ține cont de cele "
+        f"{study['streams']} serii. Fiecare zi folosește doar zilele anterioare."
+    ).classes("text-caption")
+    ui.label(
+        f"Șansa teoretică a fiecărui număr în urnă · {study['fair']:.2%}. "
+        "În Auto LR, modelul poate fi ales după numărul de extrageri cu 4+ pe o variantă, "
+        "indiferent de pragul statistic din această analiză."
+    ).classes("text-caption")
+    with ui.expansion("Estimări experimentale după ultima zi din istoric", value=False).classes("w-full"):
+        ui.label(
+            f"Primele {picks} poziții ale modelului după {study['end']}. "
+            "Valorile estimează includerea fiecărui număr într-o extragere."
+            if picks > 1 else f"Prima poziție a modelului pentru bila Joker după {study['end']}."
+        ).classes("text-caption")
+        ui.label(" · ".join(f"{i + 1} ({odds[i]:.2%})" for i in top)).classes("text-body2")
+        if not signal:
+            ui.label("Scorul istoric nu justifică așteptarea unui avantaj la extragerile viitoare.").classes("text-warning")
+
+
 def _nested_results(result, *, game_key=None):
     key = result.get("key") or game_key
     game = lottery_by_bench_key(key)
@@ -42,6 +77,8 @@ def _nested_results(result, *, game_key=None):
         kind = "Cod" if scheme["official_for_game"] else "Cod simulat"
         title += f" · {kind} {scheme['code']} · {scheme['variants']} variante · pool {result['k']}"
     ui.label(title).classes("text-subtitle1")
+    if study := result.get("patterns"):
+        _pattern_summary(study, 1 if single else game.pick_n)
     ui.label(
         f"{result['n']} extrageri, între {result['start']} și {result['end']}, "
         f"în {result['n_dates']} zile de extragere."

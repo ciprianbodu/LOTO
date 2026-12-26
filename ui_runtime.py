@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 from ui_shared import PROJECT_ROOT, atomic_write_json
-from covering.lr_budget import DEFAULT_BUDGET_LEI, FOUR_PLUS, budget_in_lei, scheme_price_bani
+from covering.lr_budget import DEFAULT_BUDGET_LEI, FOUR_PLUS, budget_in_lei
 from loto_enterprise.core.ro_text import lei_text
 from loto_enterprise.benchmark import DEFAULT_REPLAY_PERCENT, VALIDATION_PERCENTILES
 from loto_enterprise.benchmark.hit_target import (
@@ -267,10 +267,13 @@ def _lr_guarantees_text(guarantees: dict) -> str:
 
 
 def _lr_selection_lines(game) -> tuple[str, str]:
-    lot = _game_spec_for(game)
+    from covering.lr_portfolio import FEE_BANI
+    from loto_enterprise.core.diverse_forecast_649 import live_simple_day
+    from loto_enterprise.core.lr_draw_prices import unit_price_bani
+
     scheme = _lr_scheme_for(game)
-    unit = round(lot.price * 100)
-    total = scheme_price_bani(lot, scheme)
+    unit = unit_price_bani(game, live_simple_day())
+    total = scheme.size * unit + FEE_BANI
     summary = (f"Cod {scheme.code} · {scheme.n} numere · {scheme.size} variante · "
                f"{lei_text(budget_in_lei(scheme.size * unit))} în variante · "
                f"{lei_text(budget_in_lei(total))} cu taxa pe bilet")
@@ -379,6 +382,7 @@ UI_PERSIST_KEYS = [
     "lr_restricted_val",
     "lr_fixed_share_val",
     "lr_auto_options_val",
+    "lr_simple_val",
     "replay_policy",
     "bench_target_revision",
     "dynamic_method_enabled_val",
@@ -407,6 +411,7 @@ DEFAULTS = {
     "lr_restricted_val": False,
     "lr_fixed_share_val": False,
     "lr_auto_options_val": False,
+    "lr_simple_val": False,
     "replay_policy": "fixed",
     "pool_size_val": 10,
     "joker_pool_size_val": 5,
@@ -694,15 +699,19 @@ def _training_only_note(lot) -> str:
     return _TRAINING_ONLY_NOTE if lot.training_only else ""
 
 
-def _next_draw_date_for(weekdays=(3, 6), today=None) -> str:
+def _next_draw_date_for(weekdays=(3, 6), today=None, *, romanian=False) -> str:
     """Următoarea zi de extragere (astăzi inclusiv) pentru zilele date."""
     from datetime import date as _date
 
+    skipped = ()
+    if romanian:
+        from loto_enterprise.core.lr_prospective import RO_NO_DRAW_DAYS
+        skipped = RO_NO_DRAW_DAYS
     base = today or _date.today()
     o = base.toordinal()
     for i in range(0, 8):
         d = base.fromordinal(o + i)
-        if d.weekday() in tuple(weekdays):
+        if d.weekday() in tuple(weekdays) and d not in skipped:
             return d.strftime("%d-%m-%Y")
     return base.strftime("%d-%m-%Y")
 

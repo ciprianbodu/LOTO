@@ -21,8 +21,15 @@ from covering.lr_budget import (
 from covering.lr_pool_budget import positional_recipe
 from covering.lr_pool_ranking import LR_RESTRICTED_RANGE
 from covering.lr_refinement_status import merge_refinements, refinement_complete
-from loto_enterprise.core.diverse_forecast_649 import diverse_price, diversify_auto
+from loto_enterprise.core.diverse_forecast_649 import live_simple_day
 from loto_enterprise.core.lr_budget_forecast import playable_plan_order, recommend_playable_games
+from loto_enterprise.core.lr_draw_prices import (
+    NEW_YEAR_DAY, SPECIAL_DAY, auto_reference_lei, effective_price_bani, is_special_day,
+    maximum_draw_budget_bani, minimum_simple_budget_bani, unit_price_bani,
+)
+from loto_enterprise.core.lr_pattern_auto import PATTERN_POLICY, ALL_NAMES as RANKING_NAMES
+from loto_enterprise.core.lr_auto_catalog import _final_price, choose_auto_ticket
+from loto_enterprise.core.lr_simple_auto import SIMPLE_MODE, simple_label, simple_quote
 from loto_enterprise.core.lr_played_portfolio import ticket_codes
 from loto_enterprise.core.lr_prospective import latest_validated_recommendations
 from loto_enterprise.core.lr_range_analysis import RANGES, compare_budget_ranges
@@ -30,7 +37,8 @@ from loto_enterprise.core.lotteries import games_for_country, require_lottery
 from loto_enterprise.core.lr_ticket_experts import ONLINE_TICKET_EXPERTS
 from loto_enterprise.core.ro_text import count, lei_text
 from ui_lr_portfolio import _percent, _price, bind_copy_button, lr_layout_label
-from ui_lr_rebench import lr_rebench_decisions
+from ui_lr_rebench import lr_rebench_decisions, lr_selection_note
+from ui_lr_walk_forward import lr_validation_notes
 from ui_shared import report_restricted_range
 
 
@@ -48,17 +56,21 @@ def _columns(fields):
 
 
 def _bench_method(selection):
+    return _bench_origin(selection) + lr_selection_note(selection)
+
+
+def _bench_origin(selection):
     method = selection["method"]
+    if selection.get("source") in RANKING_NAMES:
+        return f"{method} · ales de Auto pe variante jucate"
     if selection.get("source") == ONLINE_TICKET_EXPERTS:
-        return "Frecvență · Urna 2 evaluată separat"
+        return f"{method} · Urna 2 evaluată separat"
     if selection.get("source") == "lr_rebench":
-        detail = " · metodă de rezervă" if selection.get("fallback") else ""
-        return f"{method} · din Re-Bench pentru această selecție{detail}"
+        return f"{method} · din Re-Bench pentru această selecție"
     if selection.get("source") == "lr_rebench_reference":
         return f"{method} · metoda de referință a pool-ului direct din Re-Bench"
-    if selection.get("fallback"):
-        reason = "lipsește decizia Re-Bench" if selection.get("no_decision") else "metodă de rezervă"
-        return f"{method} ({reason})"
+    if selection.get("no_decision"):
+        return f"{method} (lipsește decizia Re-Bench)"
     return f"{method} (Re-Bench)"
 
 
@@ -111,6 +123,8 @@ def _ticket_validation(plan, result, *, auto_job=None):
         if "restricted_range" in compared:
             receipt["restricted_range"] = compared["restricted_range"]
         evidence["settings"] = {**settings, "auto_options_result": receipt}
+        if "omitted_indices" in result:
+            evidence["omitted_indices"] = result["omitted_indices"]
     return evidence
 
 
@@ -122,11 +136,168 @@ def _ticket_hit_counts(summary, game, first_threshold):
     )
 
 
+def _show_joint_choice(choice):
+    def percent(count):
+        return f"{100 * count / choice['denominator']:.5f}%".replace(".", ",")
+
+    four, five = choice["previous_hits"]
+    new_four, new_five = choice["selected_hits"]
+    old_p4, old_p5 = map(percent, choice["previous_counts"])
+    p4, p5 = map(percent, choice["selected_counts"])
+    ui.label(f"Scor istoric pe {choice['evaluated']} extrageri · 4+ {four} → {new_four} · "
+             f"5+ {five} → {new_five}").classes("text-body2")
+    ui.label(f"Probabilitate pe extragere · 4+ {old_p4} → {p4} · 5+ {old_p5} → {p5}").classes("text-body2")
+    if choice.get("discovery"):
+        chrono = choice.get("chronological")
+        if chrono:
+            key = chrono["candidate"]
+            label = key if key.startswith("LR ") else "Simple · " + simple_label(key)
+            ui.label(f"Metodă aleasă înaintea testului · {label}").classes("text-body2 text-weight-bold")
+            policy = chrono.get("auto_policy") or {}
+            tie = policy.get("ties", {}).get(str(choice.get("recent_start")))
+            if tie:
+                counts = tie["covered_5"]
+                low, high = min(counts.values()), max(counts.values())
+                if high != low:
+                    ui.label(f"La egalitate pe istoric la 5+ și 4+, cea mai mare acoperire la 5+ a fost "
+                             f"{high} din {choice['denominator']} rezultate posibile, față de {low} "
+                             "pentru cea mai mică.").classes("text-caption")
+                else:
+                    ui.label(f"Fiecare candidat la egalitate acoperă {high} rezultate la 5+.").classes("text-caption")
+        elif choice.get("hybrid"):
+            changed = choice["selected"] != choice["reference"]
+            status = "Selecția s-a schimbat." if changed else "S-a păstrat selecția anterioară."
+            ui.label(f"Comparația include învățarea online și combinațiile cu metodele existente. {status}").classes("text-caption")
+        if choice.get("slip_exchange") and choice["selected"] != choice["reference"]:
+            ui.label("Pachetul folosește un bilet întreg din altă repartizare. "
+                     "Suma și numărul de variante se păstrează.").classes("text-caption")
+        ui.label("Scorul numără extragerile în care cel puțin o variantă plătită a atins pragul.").classes("text-caption")
+        if (check := choice.get("validation")) and "before" in check:
+            old4, old5 = check["before"]
+            new4, new5 = check["after"]
+            ui.label(f"Test separat pe ultimele {check['rows']} extrageri · 4+ {old4} → {new4} · "
+                     f"5+ {old5} → {new5}").classes("text-body2")
+            if chrono:
+                if chrono["promoted"]:
+                    decision = "Metoda testată a fost activată."
+                elif not check["accepted"]:
+                    decision = "Am păstrat selecția anterioară deoarece cel puțin un scor a scăzut în test."
+                elif not chrono["gained_five"]:
+                    decision = "Am păstrat selecția anterioară deoarece 5+ nu a crescut în test."
+                else:
+                    scores = chrono["scores"][key]
+                    if any(new < old for old, new in zip(choice["previous_hits"], scores)):
+                        reason = "un scor a scăzut pe întregul istoric"
+                    elif not choice["eligible"]:
+                        reason = "un scor a scăzut în a doua jumătate sau în ultimul sfert"
+                    else:
+                        reason = "acoperirea sau scorul final nu a permis schimbarea"
+                    decision = f"Am păstrat selecția anterioară deoarece {reason}."
+                ui.label(decision).classes("text-body2")
+                ui.label("Testul compară metode alese înaintea ultimului sfert de zile. "
+                         "Scorul istoric de mai sus privește biletul activ.").classes("text-caption")
+            else:
+                ui.label("În acest test, metoda a fost aleasă înaintea perioadei verificate. "
+                         "Selecția curentă folosește tot istoricul.").classes("text-caption")
+                if choice.get("hybrid") and not check["accepted"]:
+                    ui.label("Unul dintre scoruri a scăzut în test. Metoda anterioară rămâne activă.").classes("text-caption")
+    ui.label("Comparația privește numerele principale din variantele plătite. "
+             "La Joker, bila suplimentară se evaluează separat.").classes("text-caption")
+
+
+def _show_auto_choice(evidence):
+    if trial := evidence.get("prediction_trial"):
+        expected = f"{trial['expected']:.2f}".replace(".", ",")
+        chance = f"{100 * trial['five'] / trial['denominator']:.6f}%".replace(".", ",")
+        ui.label("Test manual · învățare online").classes("text-body2 text-weight-bold")
+        ui.label(f"În primele 10 numere din clasament au fost {trial['top_hits']} potriviri cumulate "
+                 f"în {trial['evaluated']} extrageri. Media teoretică pentru același interval este {expected}.").classes("text-body2")
+        ui.label(f"Șansa matematică de 5+ la o extragere este {chance}. "
+                 "Pachetul evită suprapunerile la 5+ între variante.").classes("text-body2")
+        ui.label("Scorul clasamentului și rezultatul pe o singură variantă se măsoară separat. "
+                 "Un avantaj de predicție la 5+ nu a fost confirmat.").classes("text-caption")
+        return
+    if allocation := evidence.get("joker_allocation"):
+        summary = evidence["summary"]
+        order = "ordine inversată" if allocation["reversed"] else "ordine inițială"
+        if ranks := allocation.get("policy"):
+            order = f"pozițiile {ranks[0]} și {ranks[1]} în clasamentul zilnic"
+        detail = " · ".join(f"{k}+J exact {summary[f'exact_{k}J']}" for k in range(2, 6))
+        ui.label("La Joker, 5+ înseamnă toate cele cinci numere principale pe aceeași variantă. "
+                 "Bila suplimentară se verifică separat.").classes("text-caption")
+        ui.label(f"Bila Joker pe bilet {summary['played_joker_hits']}/{summary['evaluated']} · "
+                 f"{order} · {detail}").classes("text-body2")
+        if selection := allocation.get("rank_selection"):
+            old, new = selection["reference"], selection["selected"]
+            audit = selection["validation"]
+            ui.label(f"Joker · extrageri cu premiu {old['any_prize_hits']} → {new['any_prize_hits']} · "
+                     f"variante premiate {old['paid_winning_variants']} → {new['paid_winning_variants']}").classes("text-body2")
+            ui.label(f"Am comparat {selection['compared']} perechi de poziții pe istoric. "
+                     f"Extrageri cu premiu în testul separat al bilei Joker, cu aceleași numere principale · "
+                     f"{audit['before']['any_prize_hits']} → {audit['after']['any_prize_hits']}.").classes("text-caption")
+    if contest := evidence.get("auto_comparison"):
+        simple = contest.get("simple_hits")
+        n = contest["evaluated"]
+        details = (f"Scheme reduse {contest['reduced_hits']}/{n}" if contest.get("reduced_hits") is not None
+                   else "Schema redusă depășește bugetul")
+        if simple is not None:
+            details += f" · Variante simple {simple}/{n}"
+        ui.label(f"Auto · {contest['selected']}").classes("text-body2 text-weight-bold")
+        if (contest.get("joint_selection") or {}).get("discovery"):
+            # Only the winner was optimized under the joint Auto thresholds.
+            # The other initial score is not a replay of the independent manual selector.
+            if contest["selected"].startswith("Simple · "):
+                other = "scheme reduse", contest.get("reduced_hits"), contest.get("reduced_five")
+            else:
+                other = "variante simple", simple, contest.get("simple_five")
+            kind, four, five = other
+            if four is not None and five is not None:
+                ui.label(f"Reper inițial în Auto pentru {kind} · 4+ {four}/{n} · 5+ {five}/{n}").classes("text-body2")
+            elif contest.get("reduced_hits") is None:
+                ui.label("Schema redusă depășește bugetul").classes("text-body2")
+        else:
+            ui.label(f"Extrageri cu 4+ pe aceeași variantă · {details}").classes("text-body2")
+        if joint := contest.get("joint_selection"):
+            _show_joint_choice(joint)
+        elif baseline := contest.get("baseline"):
+            result = evidence["summary"]
+            ui.label(f"Scorul anterior și cel ales pe aceleași {n} extrageri · "
+                     f"4+ {baseline['ticket_4plus']} → {result['ticket_4plus']} · "
+                     f"5+ {baseline['ticket_5plus']} → {result['ticket_5plus']}").classes("text-body2")
+        if not joint and (guard := contest.get("promotion")) and not guard["accepted"]:
+            ui.label("Auto a păstrat metoda anterioară după verificarea pe a doua jumătate a perioadei.").classes("text-caption")
+        ui.label("Rezultatele sunt retrospective. Perioada a fost folosită pentru alegerea metodei.").classes("text-caption")
+        return
+    if joint := evidence.get("joint_selection"):
+        _show_joint_choice(joint)
+        return
+    if reason := evidence.get("pattern_unavailable"):
+        ui.label(reason).classes("text-caption text-warning")
+    match = evidence.get("pattern_comparison")
+    if not match:
+        return
+    metric = _OBJECTIVES[evidence["settings"]["objective"]]
+    outcome = (RANKING_NAMES[match["selected"]] if match["selected"] in RANKING_NAMES
+               else "selecția inițială" if match["pattern_hits"] != match["incumbent_hits"]
+               else "selecția inițială, la egalitate")
+    ui.label(
+        f"Auto · {metric} · {match['evaluated']} extrageri comune. Model probabilistic "
+        f"{match['pattern_hits']} · selecție inițială {match['incumbent_hits']}. "
+        f"Pentru următoarea extragere se aplică {outcome}."
+    ).classes("text-body2 text-weight-bold")
+    if match["omitted"]:
+        ui.label(f"Extrageri fără rezultat comparabil, omise din ambele scoruri · {match['omitted']}.").classes("text-caption")
+    ui.label("Această perioadă a servit la alegerea metodei. Scorul câștigătorului este retrospectiv.").classes("text-caption")
+
+
 def _show_ticket_validation(evidence):
     summary, settings = evidence["summary"], evidence["settings"]
     daily = settings.get("replay_policy") == "daily" or settings.get("selection_policy") == ONLINE_TICKET_EXPERTS
     policy = "selecția refăcută zilnic" if daily else "metoda fixată înaintea testului"
+    if settings.get("selection_policy") in RANKING_NAMES:
+        policy = RANKING_NAMES[settings["selection_policy"]] + " · recalculare zilnică"
     layout = lr_layout_label({"scheme": evidence["scheme_code"], **settings}, evidence)
+    _show_auto_choice(evidence)
     ui.label(
         f"Validare istorică · {layout} · {policy} · {_date_label(summary['first_date'])} – {_date_label(summary['last_date'])}"
     ).classes("text-subtitle2 text-weight-bold")
@@ -135,6 +306,9 @@ def _show_ticket_validation(evidence):
         "extrageri. "
         f"4+ în pool · {_rate_label(summary['pool_4plus'], summary['evaluated'])}."
     ).classes("text-body2")
+    if settings.get("selection_policy") not in RANKING_NAMES:
+        for note in lr_validation_notes(summary, "daily" if daily else "fixed"):
+            ui.label(note).classes("text-caption")
     if higher := _ticket_hit_counts(summary, evidence["game"], 5):
         ui.label(f"Extrageri cu mai multe potriviri pe aceeași variantă · {higher}").classes("text-body2")
     if settings["objective"] != FOUR_PLUS:
@@ -180,8 +354,9 @@ def _format_ticket_slip_text(records, game_names) -> str:
         if record.get("price_bani") is not None:
             header += f" · {_price(record['price_bani'])} cu taxă"
         lines.append(header)
-        if record.get("target_day"):
-            target = date.fromisoformat(str(record["target_day"])[:10])
+        target_day = record.get("target_day") or (record.get("forecast") or {}).get("target_day")
+        if target_day:
+            target = date.fromisoformat(str(target_day)[:10])
             lines.append(f"Tragerea din {target:%d.%m.%Y}")
         else:
             lines.append("Data tragerii nu este confirmată.")
@@ -198,16 +373,58 @@ def _format_ticket_slip_text(records, game_names) -> str:
 
 
 def _show_simple_slips(tickets):
+    if len(tickets) > 12:
+        rows = _ticket_rows({"tickets": tickets})
+        fields = [("ticket", "Bilet"), ("zone", "Zonă"), ("numbers", "Numere")]
+        if tickets[0][0].get("joker") is not None:
+            fields.append(("joker", "Joker"))
+        _responsive_table(fields, rows, row_key="id", page_size=12,
+                          label="Toate variantele simple").classes("lr-ticket-table")
+        return
     with ui.element("div").classes("lr-simple-slips w-full"):
         for number, ticket in enumerate(tickets, start=1):
             with ui.card().props("flat bordered").classes("lr-simple-slip min-w-0"):
                 ui.label(f"Bilet {number}").classes("text-subtitle2 text-weight-bold")
-                for zone, area in zip("ABC", ticket, strict=True):
+                for zone, area in zip("ABCD"[:len(ticket)], ticket, strict=True):
                     with ui.element("div").classes("lr-simple-row").props(
                             f'role="group" aria-label="Bilet {number} · Zona {zone} · Variantă simplă"'):
                         ui.label(zone).classes("text-caption text-weight-bold")
                         for ball in area["numbers"]:
                             ui.label(str(ball)).classes("lr-pool-ball")
+                        if area.get("joker") is not None:
+                            ui.label(f"Joker {area['joker']}").classes("lr-joker text-weight-bold")
+
+
+def _saved_tickets(records, game_names, preferred):
+    """Filter the last saved batch separately from the next draw's options."""
+    stamp = records[0].get("captured_at")
+    label = "Bilete salvate"
+    if stamp:
+        label += datetime.fromisoformat(stamp).astimezone(ZoneInfo("Europe/Bucharest")).strftime(" · %d.%m.%Y, %H:%M")
+    budgets = {(row.get("settings") or {}).get("budget_bani") for row in records}
+    if len(budgets) == 1 and None not in budgets:
+        label += f" · {lei_text(budget_in_lei(budgets.pop()))}/joc"
+    ui.label(label).classes("text-caption")
+    choices = {row["game"] for row in records}
+    if len(choices) == 1:
+        _show_recommended_pools(records, game_names)
+        return
+    tabs = {"all": "Toate"}
+    tabs.update({key: value.removeprefix("Loto ") for key, value in game_names.items() if key in choices})
+    selected = ui.toggle(tabs, value=preferred if preferred in choices else "all").props(
+        'spread no-caps toggle-text-color=dark aria-label="Bilete salvate după joc"'
+    ).classes("lr-saved-filter w-full")
+    tickets = ui.column().classes("w-full min-w-0 gap-2")
+
+    def render():
+        tickets.clear()
+        with tickets:
+            visible = [r for r in records if selected.value in ("all", r["game"])]
+            _show_recommended_pools(visible, game_names)
+
+    selected.on_value_change(render)
+    render()
+    return selected
 
 
 def _show_recommended_pools(records, game_names):
@@ -222,11 +439,11 @@ def _show_recommended_pools(records, game_names):
                 bind_copy_button(
                     ui.button("Copiază biletele", icon="content_copy"), slip_text,
                     "Biletele au fost copiate în clipboard.",
-                ).props("outline dense no-caps size=sm")
+                ).props("outline no-caps").classes("lr-copy")
                 ui.button(
                     "Descarcă .txt", icon="download",
                     on_click=lambda t=slip_text: ui.download(t.encode("utf-8"), "bilete_lr_recomandate.txt"),
-                ).props("outline dense no-caps size=sm")
+                ).props("outline no-caps").classes("lr-copy")
     for record in records:
         target = date.fromisoformat(record["target_day"])
         draw = f"Tragerea din {target:%d.%m.%Y}"
@@ -242,9 +459,11 @@ def _show_recommended_pools(records, game_names):
             title += f" · {count(paid, 'variante', 'variantă')}"
         if price is not None:
             title += f" · {_price(price)} cu taxă"
-        with ui.column().classes("w-full gap-1"):
+        with ui.column().classes("lr-result w-full gap-1"):
             ui.label(title).classes("text-subtitle2 text-weight-bold")
             ui.label(draw).classes("text-caption")
+            if evidence.get("prediction_trial"):
+                ui.label("Învățare online · selecție manuală").classes("text-caption")
             if simple:
                 _show_simple_slips(tickets)
             else:
@@ -263,25 +482,40 @@ def _show_recommended_pools(records, game_names):
                         if joker := area.get("joker"):
                             with ui.row().classes("items-center gap-2").props('role="group" aria-label="Urna 2 pe bilet"'):
                                 ui.label("Urna 2 · pe bilet").classes("text-caption")
-                                ui.label(str(joker)).classes("lr-pool-ball")
+                                ui.label(str(joker)).classes("lr-pool-ball lr-joker")
             summary = evidence.get("summary") or {}
             if summary.get("evaluated") and "ticket_4plus" in summary:
-                period = f"{_date_label(summary['first_date'])} – {_date_label(summary['last_date'])}"
-                ui.label(f"Istoricul acestei recomandări · {period}").classes("text-caption")
-                label = "pe aceeași variantă simplă" if simple else "pe aceeași variantă LR"
-                ui.label(f"Extrageri cu potriviri {label} · "
-                         + _ticket_hit_counts(summary, record["game"], 3 if simple else 4)).classes("text-body2 text-weight-bold")
-                wins = summary.get("paid_winning_variants")
-                lower, upper = summary.get("paid_winning_variants_min"), summary.get("paid_winning_variants_max")
-                if wins is None and lower is not None and upper is not None:
-                    wins = f"{lower}–{upper}"
-                if wins is not None:
-                    ui.label(f"Variante premiate în simulare · {wins}").classes("text-body2")
+                with ui.row().classes("items-center gap-2"):
+                    ui.label(f"Istoric · {summary['evaluated']} extrageri").classes("text-caption")
+                    for threshold in (4, 5):
+                        if (hits := summary.get(f"ticket_{threshold}plus")) is not None:
+                            ui.label(f"{threshold}+ · {hits}").classes("lr-metric")
+                with ui.expansion("Selecție și rezultate pe istoric", icon="insights").classes("lr-more w-full"):
+                    _show_auto_choice(evidence)
+                    period = f"{_date_label(summary['first_date'])} – {_date_label(summary['last_date'])}"
+                    ui.label(f"Istoricul acestei recomandări · {period}").classes("text-caption")
+                    label = "pe aceeași variantă simplă" if simple else "pe aceeași variantă LR"
+                    ui.label(f"Extrageri cu potriviri {label} · "
+                             + _ticket_hit_counts(summary, record["game"], 3 if simple else 4)).classes("text-body2 text-weight-bold")
+                    if simple:
+                        ui.link("Vezi fiecare extragere verificată", "#lr-walk-forward").classes("text-caption")
+                    settings = evidence.get("settings") or {}
+                    policy = ("daily" if settings.get("selection_policy") == ONLINE_TICKET_EXPERTS
+                              else settings.get("replay_policy", "fixed"))
+                    if settings.get("selection_policy") not in RANKING_NAMES:
+                        for note in lr_validation_notes(summary, policy):
+                            ui.label(note).classes("text-caption")
+                    wins = summary.get("paid_winning_variants")
+                    lower, upper = summary.get("paid_winning_variants_min"), summary.get("paid_winning_variants_max")
+                    if wins is None and lower is not None and upper is not None:
+                        wins = f"{lower}–{upper}"
+                    if wins is not None:
+                        ui.label(f"Variante premiate în simulare · {wins}").classes("text-body2")
 
 
 def _show_ticket_numbers(plan, rows):
-    simple = plan.get("budget_mode") == DIVERSE_MODE
-    title = "Variante simple · câte trei pe bilet" if simple else "Pool recomandat"
+    simple = plan.get("budget_mode") in (DIVERSE_MODE, SIMPLE_MODE)
+    title = "Variante simple · zonele de completat" if simple else "Pool recomandat"
     ui.label(title).props('role="heading" aria-level="3"').classes("lr-pool-heading text-subtitle2 text-weight-bold")
     fields = [
         ("ticket", "Bilet"), ("zone", "Zonă"), ("code", "Cod LR"),
@@ -292,43 +526,206 @@ def _show_ticket_numbers(plan, rows):
     if plan["game"] == "joker":
         fields.append(("joker", "Bila Joker"))
     _responsive_table(
-        fields, rows, row_key="id", page_size=12,
+        fields, rows, row_key="id", page_size=min(len(rows), 12) if simple else 12,
         label=f"Numere de jucat · {plan['game_name']}",
     ).classes("lr-ticket-table")
+
+
+def _simple_method(evidence, key):
+    if key == "patterns_simple":
+        return "Model probabilistic"
+    if key == "pairs_columns_simple":
+        return "Perechi · pe coloane"
+    settings = evidence.get("settings") or {}
+    window = 55 if key == "pairs_55_simple" else settings.get("pair_lookback", settings.get("lookback", 100))
+    return f"Perechi · {_number_label(window)}% din istoric"
+
+
+def _scheme_prices(game, day):
+    """Offer the exact price of each scheme as a budget in any ticket mode."""
+    from covering.lr_portfolio import FEE_BANI
+    from covering.lr_schemes import complete_lr_schemes
+
+    result = {}
+    for lot in games_for_country("RO"):
+        if game not in ("all", lot.game_id):
+            continue
+        unit = unit_price_bani(lot.game_id, day)
+        schemes = sorted(complete_lr_schemes(lot.game_id), key=lambda s: (s.size, s.code))
+        result[lot.name] = [(s.code, s.size, s.size * unit + FEE_BANI) for s in schemes]
+    return result
+
+
+def _scheme_price_picker(game, slider, entry):
+    with ui.dialog() as dialog, ui.card().classes("lr-price-list w-full"):
+        with ui.row().classes("w-full items-center justify-between"):
+            ui.label("Buget după prețul schemei").classes("text-subtitle1 text-weight-bold")
+            ui.button(icon="close", on_click=dialog.close).props('flat round dense aria-label="Închide prețurile"')
+        note = ui.label().classes("text-caption")
+        body = ui.column().classes("w-full gap-1 flex-nowrap overflow-auto").style("max-height: 55vh")
+
+    def apply_price(bani):
+        amount = budget_in_lei(bani)
+        entry.set_value(amount)
+        slider.set_value(amount)
+        dialog.close()
+
+    async def open_prices():
+        selected, day = game.value, live_simple_day()
+        try:
+            groups = await run.io_bound(_scheme_prices, selected, day)
+        except (ValueError, OSError) as exc:
+            ui.notify(f"Prețuri indisponibile. {exc}", type="warning")
+            return
+        if not groups or dialog.is_deleted or game.value != selected:
+            return
+        note.set_text(f"Tragerea din {_date_label(day)} · cu taxe incluse. "
+                      "Alegi suma pe joc. Modul de generare rămâne același.")
+        body.clear()
+        with body:
+            for name, rows in groups.items():
+                ui.label(name).classes("text-subtitle2 text-weight-bold mt-2")
+                for code, size, price in rows:
+                    with ui.button(on_click=lambda p=price: apply_price(p)).props(
+                        "flat no-caps align=between"
+                    ).classes("lr-price-item w-full"):
+                        ui.label(f"Cod {code} · {count(size, 'variante')}")
+                        ui.label(_price(price)).classes("text-weight-bold")
+        dialog.open()
+
+    ui.button("Prețuri pe cod", icon="list_alt", on_click=open_prices).props(
+        'flat dense no-caps aria-haspopup="dialog"'
+    ).classes("lr-open-prices")
+
+
+def _tariff_note(day):
+    if day == NEW_YEAR_DAY:
+        return ("Aceleași variante participă la ambele trageri. O variantă costă 16 lei la 6/49, "
+                "14 lei la Joker și 10 lei la 5/40. Taxa de 0,50 lei se adaugă o dată pe bilet. "
+                "Șansele afișate sunt pentru o singură tragere.")
+    if day == SPECIAL_DAY:
+        return ("O variantă costă 9 lei la 6/49, 8 lei la Joker și 6 lei la 5/40, plus 0,50 lei pe bilet. "
+                "Simulările pentru schemele reduse folosesc tariful obișnuit.")
+    return "Prețul include taxa de 0,50 lei pentru fiecare bilet."
+
+
+def _budget_options(lotteries, settings, plans, target_day, *, auto, simple):
+    """Quote each game against the typed amount, before catalogue price conversion."""
+    amount, _, game_id = settings
+    budget = budget_in_bani(amount)
+    by_game = {plan["game"]: plan for plan in plans}
+    for lot in lotteries:
+        if game_id not in (None, lot.game_id):
+            continue
+        if auto or simple:
+            try:
+                quote = simple_quote(lot.game_id, amount, target_day)
+            except ValueError as exc:
+                if not auto:
+                    raise
+                yield lot.name, "Variante simple", str(exc), None, "Indisponibile"
+            else:
+                variants = count(quote["variants"], "variante", "variantă")
+                slips = count(quote["slips"], "bilete", "bilet")
+                cost = quote["price_bani"]
+                yield lot.name, "Variante simple", f"{variants} pe {slips}", cost, _price_gap(cost - budget, auto)
+        if not simple:
+            plan = by_game[lot.game_id]
+            cost = effective_price_bani(plan, target_day)
+            yield lot.name, "Scheme reduse", _recommended_codes(plan["tickets"]), cost, _price_gap(cost - budget, auto)
+
+
+def _price_gap(delta, auto):
+    if delta == 0:
+        return "Exact în buget"
+    if delta < 0:
+        return f"Sub buget cu {_price(-delta)}"
+    label = "Exclusă în Auto" if auto else "Peste buget"
+    return f"{label} · +{_price(delta)}"
+
+
+def _show_budget_options(rows, *, multiple, budget):
+    previous = None
+    for name, kind, description, cost, gap in rows:
+        if multiple and previous != name:
+            ui.label(name).classes("lr-game-name")
+        previous = name
+        over = cost is None or cost > budget
+        with ui.element("div").classes("lr-option lr-over" if over else "lr-option"):
+            ui.icon("confirmation_number" if kind == "Variante simple" else "grid_view")
+            with ui.column().classes("min-w-0 gap-0"):
+                ui.label(kind).classes("lr-option-title")
+                ui.label(description).classes("text-caption")
+            with ui.column().classes("items-end text-right gap-0"):
+                if cost is not None:
+                    ui.label(_price(cost)).classes("lr-amount")
+                ui.label(gap).classes("lr-balance")
 
 
 def _diverse_details(plan):
     evidence = plan["walk_forward"]
     summary = evidence["summary"]
+    variants = plan["variants"]
+    repeated = 6 * variants - 49
+    zones = ("Pe biletele 1 și 3 completează zonele A, B și C, iar pe biletele 2 și 4 doar A și B."
+             if variants == 10 else "Completează zonele A, B și C pe fiecare bilet.")
     period = f"{_date_label(summary['first_date'])} – {_date_label(summary['last_date'])}"
     ui.label(
-        "Cele 49 de numere apar pe patru bilete. Primele 23 din clasamentul perechilor apar de două ori. "
-        "Două variante au cel mult un număr comun. Completează zonele A, B și C fără cod redus."
+        f"Cele 49 de numere apar pe patru bilete. Primele {repeated} din clasamentul ales apar de două ori. "
+        f"Două variante au cel mult un număr comun. {zones} Lasă liber câmpul pentru codul redus."
     ).classes("text-body2")
-    counts = coverage_counts()
+    counts = coverage_counts(variants)
     ui.label("Șanse teoretice pe cel puțin o variantă · " + " · ".join(
         f"{k}+ {_percent(sum(counts[k:]), plan['denominator'])}" for k in range(3, 7)
     )).classes("text-caption")
-    leaders = plan["forecast"]["selection"]["leaders"]
-    ui.label("Perechi frecvente · " + " · ".join(f"{a}–{b} ({n})" for a, b, n in leaders)).classes("text-body2")
+    selection = plan["forecast"]["selection"]
+    if leaders := selection.get("leaders"):
+        ui.label("Perechi frecvente · " + " · ".join(f"{a}–{b} ({n})" for a, b, n in leaders)).classes("text-body2")
+    if reason := selection.get("patterns_error"):
+        ui.label(f"Clasament probabilistic indisponibil. {reason}").classes("text-caption text-warning")
+    if reason := selection.get("short_window_error"):
+        ui.label(f"Perechi pe 55% din istoric indisponibile. {reason}").classes("text-caption text-warning")
     ui.label(
         f"Simulare pe {summary['evaluated']} extrageri · {period}. "
         "Pentru fiecare zi am folosit doar extragerile din zilele anterioare."
     ).classes("text-subtitle2")
-    methods = (("multiscale_48", "Frecvențe · cod 48"), ("pairs_48", "Perechi · cod 48"),
-               ("pairs_simple", "Perechi · 4 bilete simple"))
+    comparison = evidence["comparison"]
+    methods = [("multiscale_48", "Frecvențe · cod 48"), ("pairs_48", "Perechi · cod 48")]
+    for key in ("pairs_simple", "pairs_55_simple", "pairs_columns_simple", "patterns_simple"):
+        if key in comparison:
+            methods.append((key, f"{_simple_method(evidence, key)} · {variants} variante simple"))
+    if variants == 10:
+        reference = evidence["settings"].get("reference_price_bani")
+        reference_cost = f"costă {_price(reference)}" if reference is not None else "are un preț diferit"
+        ui.label(f"Codul 48 are 12 variante și {reference_cost}. Este inclus doar ca referință. "
+                 f"Auto compară metodele pe câte 10 variante simple la {_price(plan['price_bani'])}.").classes("text-caption")
+    if len(methods) > 3:
+        name = dict(methods)[evidence["selected"]]
+        ui.label(f"Auto a ales după numărul de extrageri cu 4+ pe variantele simple · {name}.").classes("text-body2")
     fields = [("method", "Selecție"), ("exactly_one", "Exact 1")] + [
         (f"ticket_{k}plus", f"{k}+") for k in range(3, 7)
     ]
-    _responsive_table(fields, [{"method": title, **evidence["comparison"][key]} for key, title in methods],
-                      row_key="method", label="Potriviri pe cea mai bună variantă la 6/49")
+    _responsive_table(fields, [{"id": key, "method": title, **comparison[key]} for key, title in methods],
+                      row_key="id", label="Potriviri pe cea mai bună variantă la 6/49")
     ui.label("Valorile reprezintă extrageri după cel mai bun rezultat pe o singură variantă. "
-             "Frecvența perechilor nu garantează un avantaj la extragerile viitoare.").classes("text-caption")
+             "Scorul folosit la alegere este retrospectiv.").classes("text-caption")
 
 
 def _ticket_details(plan, *, expanded=False, displayed_rows=None):
     rows = _ticket_rows(plan) if displayed_rows is None else displayed_rows
     with ui.expansion(f"Bilete · {plan['game_name']}", value=expanded).classes("w-full min-w-0"):
+        if plan.get("budget_mode") == SIMPLE_MODE:
+            if displayed_rows is None:
+                _show_ticket_numbers(plan, rows)
+            proof = plan["walk_forward"]
+            _show_auto_choice(proof)
+            ui.label("Variante simple · " + simple_label(proof["selected"])).classes("text-body2")
+            summary = proof["summary"]
+            ui.label(f"{summary['evaluated']} extrageri · {_date_label(summary['first_date'])} – "
+                     f"{_date_label(summary['last_date'])} · {_ticket_hit_counts(summary, plan['game'], 3)}").classes("text-body2")
+            ui.label("Potrivirile sunt numărate pe o singură variantă. Simularea a folosit doar extrageri "
+                     "anterioare zilei evaluate.").classes("text-caption")
+            return
         if plan.get("budget_mode") == DIVERSE_MODE:
             if displayed_rows is None:
                 _show_ticket_numbers(plan, rows)
@@ -414,12 +811,12 @@ def _ticket_details(plan, *, expanded=False, displayed_rows=None):
                         f"{selection['method']} · {objective} · {selection['portfolio_hits']} față de "
                         f"{selection['random_portfolio_hits']} pentru martor · {days}"
                     )
-                    if selection["fallback"]:
-                        evidence += " · frecvență de rezervă"
+                elif selection.get("source") in RANKING_NAMES:
+                    evidence = _bench_origin(selection)
                 elif mismatch:
                     evidence = f"{selection['method']} · recalculată pe complementul actual"
                 elif selection.get("source") in ("lr_rebench", "lr_rebench_reference") or not forecast["dynamic"]:
-                    evidence = _bench_method(selection)
+                    evidence = _bench_origin(selection)
                 elif selection.get("reason") == "insufficient_history":
                     evidence = f"{selection['method']} · istoric prea scurt pentru selecția walk-forward"
                 else:
@@ -433,19 +830,24 @@ def _ticket_details(plan, *, expanded=False, displayed_rows=None):
                             f" · walk-forward 4+ {scope} · {hits} față de {random} pentru martorul aleator,"
                             f" din {draws} extrageri"
                         )
-                    if selection.get("reason") not in (None, "winner"):
-                        evidence += " · metodă de rezervă"
+                evidence += lr_selection_note(selection)
                 method_label = "Metoda pool-ului invers" if inverse else "Metoda pool-ului"
                 ui.label(f"{method_label} · {evidence}").classes("text-caption")
-                if selection.get("source") not in ("lr_rebench", "lr_rebench_reference", ONLINE_TICKET_EXPERTS, "paid_budget"):
+                if selection.get("source") not in ("lr_rebench", "lr_rebench_reference", ONLINE_TICKET_EXPERTS, "paid_budget", *RANKING_NAMES):
                     ui.label("Bilet calculat fără un rezultat Re-Bench LR pentru această selecție și acest istoric.").classes("text-caption")
             bonus = forecast["joker_selection"] or {}
             if bonus.get("method"):
                 if bonus.get("source") == "paid_budget":
-                    bonus_method = f"{bonus['method']} · evaluată împreună cu urna principală"
+                    bonus_method = f"{bonus['method']} · evaluată împreună cu urna principală{lr_selection_note(bonus)}"
                 else:
-                    bonus_method = f"{bonus['method']} · recalculată" if mismatch else _bench_method(bonus)
+                    bonus_method = f"{bonus['method']} · recalculată{lr_selection_note(bonus)}" if mismatch else _bench_method(bonus)
                 ui.label(f"Urna 2 Joker · {bonus_method}").classes("text-caption")
+            if inverse:
+                for role, title in (("direct_selection", "Pool direct exclus"),
+                                    ("direct_joker_selection", "Urna 2 Joker · pool direct exclus")):
+                    direct = forecast.get(role) or {}
+                    if direct.get("method"):
+                        ui.label(f"{title} · {direct['method']}{lr_selection_note(direct)}").classes("text-caption")
 
 
 def _recommended_codes(tickets):
@@ -457,7 +859,9 @@ def _recommended_codes(tickets):
     labels = []
     for (code, pool_size), zones in codes.items():
         if code is None:
-            labels.append(count(len(tickets), "bilete", "bilet") + " · " + count(zones, "variante simple", "variantă simplă"))
+            split = " + ".join(str(len(ticket)) for ticket in tickets) if len(tickets) <= 6 else ""
+            labels.append(count(len(tickets), "bilete", "bilet") + " · "
+                          + count(zones, "variante simple", "variantă simplă") + (f" ({split})" if split else ""))
             continue
         label = f"Cod {code} · {count(pool_size, 'numere')} în pool"
         labels.append(f"{zones} × {label}" if zones > 1 else label)
@@ -480,7 +884,7 @@ def _render_recommendations(records, budget_lei, objective):
         return
     first = records[0]
     rows = _ticket_rows(first)
-    official = first.get("budget_mode") == DIVERSE_MODE or selects_official_layout(first.get("budget_mode"))
+    official = first.get("budget_mode") in (DIVERSE_MODE, SIMPLE_MODE) or selects_official_layout(first.get("budget_mode"))
     with ui.card().props("flat bordered").classes("w-full border-l-4 border-positive gap-1"):
         with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
             ui.label(f"Sugestie pentru {lei_text(budget_lei)} · {first['game_name']}").classes("text-h6 text-weight-bold")
@@ -541,7 +945,7 @@ def _render_recommendations(records, budget_lei, objective):
     for plan in records:
         upper = plan["upper"]
         playable = bool(plan["tickets"])
-        plan_official = plan.get("budget_mode") == DIVERSE_MODE or selects_official_layout(plan.get("budget_mode"))
+        plan_official = plan.get("budget_mode") in (DIVERSE_MODE, SIMPLE_MODE) or selects_official_layout(plan.get("budget_mode"))
         rows.append({
             "difference": _budget_difference(plan) if plan_official and playable else "—",
             "game": plan["game_name"],
@@ -555,7 +959,7 @@ def _render_recommendations(records, budget_lei, objective):
             ),
         })
     if len(records) > 1:
-        if any(plan.get("budget_mode") == DIVERSE_MODE for plan in records):
+        if any(plan.get("budget_mode") in (DIVERSE_MODE, SIMPLE_MODE) for plan in records):
             fields[1] = ("codes", "Tipul variantelor")
         _responsive_table(fields, rows, row_key="game", label="Compararea jocurilor pentru suma aleasă")
     elif not official and rows[0]["bound"] != "—":
@@ -703,10 +1107,13 @@ def _compare_games(amount, goal, games, inputs, inverse):
     reports = []
     inputs = dict(inputs)
     recipes = inputs.pop("paid_recipes", {})
+    references = inputs.pop("reference_budgets", {})
     for game in games:
         try:
-            reports.append(compare_budget_ranges(amount, goal, game, inverse=inverse, recipe=recipes.get(game),
-                                                 budget_mode=SINGLE_SCHEME_MODE, **inputs))
+            reports.append(compare_budget_ranges(
+                references.get(game, amount), goal, game, inverse=inverse, recipe=recipes.get(game),
+                budget_mode=SINGLE_SCHEME_MODE, **inputs,
+            ))
         except (OSError, ValueError) as exc:
             report = {"game": game, "ranges": [], "reason": f"Comparație indisponibilă. {exc}"}
             if isinstance(exc, OSError):
@@ -715,7 +1122,7 @@ def _compare_games(amount, goal, games, inputs, inverse):
     return reports
 
 
-def _budget_input_snapshot(forecast_inputs, game, budget_settings=None):
+def _budget_input_snapshot(forecast_inputs, game, budget_settings=None, target_day=None):
     import pandas as pd
     from covering import lr_schemes
     from covering.lr_catalog_cache import refresh_catalog
@@ -736,9 +1143,13 @@ def _budget_input_snapshot(forecast_inputs, game, budget_settings=None):
     digest.update(json.dumps(settings, sort_keys=True, default=str).encode())
     if budget_settings is not None:
         recipes = {}
-        # Range comparison is shown only when the user chooses the options manually.
-        for plan in recommend_games(*budget_settings, single_scheme=True, allow_portfolio=False):
+        # A draw price can match a different nominal budget in each game.
+        plans = (reduced_layouts(*budget_settings, auto=False, target_day=target_day) if is_special_day(target_day)
+                 else recommend_games(*budget_settings, single_scheme=True, allow_portfolio=False))
+        references = {}
+        for plan in plans:
             gid = plan["game"]
+            references[gid] = budget_in_lei(plan["budget_bani"])
             requested = inputs.get("joker_size", 5) if gid == "joker" else 0
             slots = played_joker_slots(plan, requested) if gid == "joker" else 0
             if not plan["tickets"] or (gid == "joker" and (type(requested) is not int or not 1 <= requested <= 20)):
@@ -746,7 +1157,7 @@ def _budget_input_snapshot(forecast_inputs, game, budget_settings=None):
             recipe = positional_recipe(plan, scoring_width(plan), slots)
             recipes[gid] = recipe
             digest.update(json.dumps([gid, recipe.portfolio_refinement], sort_keys=True).encode())
-        inputs = {**inputs, "paid_recipes": recipes}
+        inputs = {**inputs, "paid_recipes": recipes, "reference_budgets": references}
     return digest.hexdigest(), inputs
 
 
@@ -754,15 +1165,65 @@ def _generate_selection(amount, goal, selections, inputs, inverse, *, selection_
                         single_scheme=True, allow_portfolio=False):
     if decisions is None:
         decisions = lr_rebench_decisions()
+    inputs = dict(inputs)
+    references = inputs.pop("reference_budgets", {})
     plans = []
     for game, limits in selections.items():
         plans.extend(recommend_playable_games(
-            amount, goal, game, inverse=inverse, number_range=limits,
+            references.get(game, amount), goal, game, inverse=inverse, number_range=limits,
             single_scheme=single_scheme, allow_portfolio=allow_portfolio,
             lr_rebench_entries=decisions.get(game, ()), **inputs,
             **({"selection_policy": selection_policy} if selection_policy else {}),
         ))
     return sorted(plans, key=playable_plan_order)
+
+
+def reduced_layouts(amount, goal, game_id, *, auto, target_day=None):
+    """Resolve the same per-game reference in the budget preview and in Re-Bench."""
+    if target_day is None:
+        target_day = live_simple_day()
+    if not is_special_day(target_day):
+        return recommend_games(amount, goal, game_id, single_scheme=True, allow_portfolio=auto)
+    games = [game_id] if game_id else [lot.game_id for lot in games_for_country("RO")]
+    plans = []
+    for game in games:
+        reference = auto_reference_lei(game, amount, target_day)
+        plan, = recommend_games(reference, goal, game, single_scheme=True, allow_portfolio=auto)
+        plans.append({**plan, "requested_budget_lei": amount})
+    return sorted(plans, key=playable_plan_order)
+
+
+def _manual_prices(plans, amount, day):
+    """Keep replay evidence at the nominal tariff and charge the selected draw once."""
+    if not is_special_day(day):
+        return plans
+    return [
+        _final_price(plan, amount, day)
+        if plan.get("budget_mode") == SINGLE_SCHEME_MODE and plan.get("tickets") and plan.get("forecast")
+        else plan
+        for plan in plans
+    ]
+
+
+def _generate_simple_tickets(jobs, day):
+    from loto_enterprise.core.lr_simple_auto import experimental_plan, simple_plan
+
+    config = jobs[0][2]
+    build = experimental_plan if config.get("experimental_online") is True else simple_plan
+    sources = {}
+    plans = []
+    for game, source, options in jobs:
+        if source is None or options != config or game in sources:
+            raise ValueError("Istoricul sau setările diferă de selecția pentru variante simple.")
+        sources[game] = source
+        plan = build(game, options["budget_lei"], source, target_day=day,
+                     lookback=options["lookback"], depth=options["depth"])
+        if plan.get("game") != game or not plan.get("walk_forward"):
+            raise ValueError(f"Lipsește validarea variantelor simple pentru {game}.")
+        plans.append(plan)
+    inputs = {"histories": sources, "lookback": config["lookback"], "hit_target": 4,
+              "requested_budget_lei": config["budget_lei"], "target_day": day}
+    return sorted(plans, key=playable_plan_order), inputs
 
 
 def _generate_rebench_tickets(jobs, profiles):
@@ -771,11 +1232,16 @@ def _generate_rebench_tickets(jobs, profiles):
     options = jobs[0][2]
     shared = ("budget_lei", "objective", "lookback", "dynamic", "hit_target", "joker_size")
     auto = options.get("auto_options_result") is not None
+    requested = options.get("requested_budget_lei", options["budget_lei"])
+    special = "requested_budget_lei" in options
+    day = live_simple_day() if special else None
     if set(profiles) != {game for game, _, _ in jobs}:
         raise ValueError("Re-Bench nu a produs decizii pentru toate jocurile selectate.")
     for game, source, config in jobs:
         profile, = profiles[game]
-        if (source is None or any(config[key] != options[key] for key in shared)
+        if (source is None or any(config[key] != options[key] for key in shared if key != "budget_lei")
+                or config.get("requested_budget_lei", config["budget_lei"]) != requested
+                or config["budget_lei"] != auto_reference_lei(game, requested, day, auto=special)
                 or (config.get("auto_options_result") is not None) != auto
                 or (not auto and (config["inverse"] != options["inverse"]
                                   or config.get("selection_policy") != options.get("selection_policy")))):
@@ -812,6 +1278,18 @@ def _generate_rebench_tickets(jobs, profiles):
                 raise ValueError(f"Biletul pentru {game} nu folosește istoricul și selecția confirmate la Re-Bench.")
         plans.append(plan)
     return sorted(plans, key=playable_plan_order), inputs
+
+
+def _auto_finalists(plans, inputs):
+    """Keep the live ticket, evidence and registration on the same winning policy."""
+    finalists = []
+    for plan in plans:
+        if selects_official_layout(plan.get("budget_mode")):
+            plan = choose_auto_ticket(plan, inputs["histories"][plan["game"]],
+                                      requested_budget_lei=inputs.get("requested_budget_lei"),
+                                      target_day=inputs.get("target_day"))
+        finalists.append(plan)
+    return sorted(finalists, key=playable_plan_order)
 
 
 def _same_rebench_histories(forecast_inputs, sources):
@@ -860,11 +1338,15 @@ def initial_budget_amount(value, *, minimum_bani=None, maximum_bani=None):
     return budget_in_lei(max(minimum_bani, min(maximum_bani, amount)))
 
 
-def lr_budget_slider(value=DEFAULT_BUDGET_LEI, *, with_entry=False):
+def lr_budget_slider(value=DEFAULT_BUDGET_LEI, *, with_entry=False, simple_game=None):
     minimum_bani, maximum_bani = scheme_budget_bounds_bani()
+    day = live_simple_day()
+    if simple_game is not None:
+        minimum_bani = minimum_simple_budget_bani(simple_game, day)
+    maximum_bani = maximum_draw_budget_bani(day, maximum_bani)
     minimum, maximum = budget_in_lei(minimum_bani), budget_in_lei(maximum_bani)
     value = initial_budget_amount(value, minimum_bani=minimum_bani, maximum_bani=maximum_bani)
-    entry = ui.number("Buget bilete LR", min=minimum, max=maximum, step=0.01,
+    entry = ui.number("Buget pe joc", min=minimum, max=maximum, step=0.01,
                       precision=2, value=value, suffix="lei").props("outlined dense").classes("w-full mt-2")
     slider = ui.slider(
         min=minimum, max=maximum, step=0.01, value=value,
@@ -881,8 +1363,8 @@ def lr_budget_slider(value=DEFAULT_BUDGET_LEI, *, with_entry=False):
     entry.on("keydown.enter", apply_entry)
     slider.on_value_change(lambda event: entry.set_value(event.value))
 
-    with ui.row().classes("w-full justify-between text-caption"):
-        ui.label(lei_text(minimum))
+    with ui.row().classes("lr-limits w-full justify-between text-caption"):
+        ui.label(lei_text(minimum)).bind_text_from(slider, "min", lei_text)
         ui.label(lei_text(maximum))
     if with_entry:
         presets = [p for p in (100, 171, 250, 300, 500, 1000) if minimum <= p <= maximum]
@@ -891,11 +1373,18 @@ def lr_budget_slider(value=DEFAULT_BUDGET_LEI, *, with_entry=False):
                 entry.set_value(amount)
                 slider.set_value(amount)
 
-            with ui.row().classes("w-full flex-wrap items-center gap-1 mt-1"):
-                for preset in presets:
-                    ui.button(
-                        f"{preset} lei", on_click=lambda a=preset: set_preset(a),
-                    ).props("outline dense no-caps size=xs")
+            with ui.row().classes("lr-presets w-full flex-wrap items-center gap-1"):
+                buttons = {
+                    p: ui.button(f"{p} lei", on_click=lambda a=p: set_preset(a)).props("flat dense no-caps")
+                    for p in presets
+                }
+
+            def mark_preset():
+                for amount, button in buttons.items():
+                    button.props(f"aria-pressed={str(slider.value == amount).lower()}")
+
+            mark_preset()
+            slider.on_value_change(mark_preset)
     return (slider, entry) if with_entry else slider
 
 
@@ -927,7 +1416,7 @@ def lr_recommendation_progress(state, rebench_progress, walk_forward_progress):
         "rebench": "Etapa 1 din 3 · Re-Bench",
         "validation": "Etapa 2 din 3 · Validare walk-forward",
         "ticket": "Etapa 3 din 3 · Generare bilet",
-        "pairs": "6/49 · Verificarea perechilor și a variantelor simple",
+        "simple": "Variante simple · Compararea clasamentelor",
     }
     with ui.column().classes("w-full gap-1").props('id="lr-recommendation-progress"') as panel:
         with ui.row().classes("w-full items-baseline justify-between"):
@@ -987,6 +1476,7 @@ def lr_budget_panel(
     base_choices=None, on_base_change=None, initial_fixed_share=False, on_fixed_share_change=None,
     on_generation_ready=None, budget_entry=None, on_request_recommendation=None,
     initial_auto_options=False, on_auto_options_change=None, recommendation_state=None,
+    initial_simple=False, on_simple_change=None, budget_controls=None,
 ):
     ui.add_css("""
         .lr-range-table .q-table th { white-space: normal; }
@@ -1049,41 +1539,72 @@ def lr_budget_panel(
     game_options.update({lot.game_id: lot.name for lot in lotteries})
     if not isinstance(initial_game, str) or initial_game not in game_options:
         initial_game = "all"
-    with ui.card().props("flat bordered").classes("lr-recommendation-form w-full min-w-0 gap-3"):
-        ui.label("Recomandare de bilete LR").classes("text-h6 text-weight-bold")
-        pool_summary = ui.column().classes("w-full min-w-0 gap-2 empty:hidden").props(
-            'id="lr-recommended-pools" role="region" aria-label="Pool recomandat" aria-live="polite"'
-        )
-        with ui.row().classes("w-full items-end gap-x-6 gap-y-2"):
+    with ui.card().props("flat bordered").classes("lr-recommendation-form w-full min-w-0 gap-3") as form:
+        draw_day = live_simple_day()
+        with ui.row().classes("w-full justify-between items-center gap-2"):
+            ui.label("Recomandare de bilete LR").classes("lr-form-title").props('role="heading" aria-level="2"')
+            with ui.row().classes("lr-date items-center gap-1"):
+                ui.icon("event")
+                draw_label = ui.label(_date_label(draw_day))
+        auto_options = layout_preview = simple_choice = None
+        with ui.element("div").classes("lr-select-row"):
             game = ui.select(game_options, value=initial_game, label="Joc").props(
                 'outlined dense aria-label="Joc pentru bilete LR"'
-            ).classes("w-full sm:w-64")
-            ui.label("Obiectiv · cel puțin 4 numere pe aceeași variantă").classes("text-body2")
-        manual_hint = ui.label(
-            "În modul manual primești un singur cod LR, la prețul cu taxă cel mai apropiat de suma introdusă. "
-            "Prețul poate depăși suma. La distanțe egale se alege codul mai ieftin."
-        ).classes("text-caption")
-        auto_options = None
-        layout_preview = None
-        if on_auto_options_change is not None:
-            auto_options = ui.switch("Auto · alege cele trei opțiuni", value=initial_auto_options is True).props(
-                'aria-label="Auto · alege cele trei opțiuni"'
-            )
-            manual_hint.bind_visibility_from(auto_options, "value", backward=lambda enabled: not enabled)
+            ).classes("w-full")
+            if on_auto_options_change is not None:
+                title = "Auto" if on_simple_change is not None else "Auto · alege cele trei opțiuni"
+                auto_options = ui.switch(title, value=initial_auto_options is True).props(
+                    'aria-label="Alegere automată a biletelor" color=positive'
+                ).classes("lr-auto-mode")
+        if budget_controls is not None:
+            budget_controls.move(form)
+        if auto_options is not None:
+            if on_simple_change is not None:
+                simple_choice = ui.toggle(
+                    {"reduced": "Scheme reduse", "simple": "Variante simple"},
+                    value="simple" if initial_simple is True else "reduced",
+                ).props(
+                    'no-caps spread toggle-text-color=dark aria-label="Tipul biletelor în modul manual"'
+                ).classes("w-full").bind_visibility_from(
+                    auto_options, "value", backward=lambda enabled: not enabled,
+                )
             ui.label(
-                "La 6/49, când codul de referință este 48 și suma acoperă patru bilete, "
-                "Auto repartizează cele 12 variante simple după frecvența perechilor. "
-                "Pentru celelalte scheme, Auto combină codurile LR când încap în suma "
-                "introdusă și cresc șansa de 4+ față de codul unic. În celelalte cazuri alege codul unic "
-                "cel mai apropiat ca preț, care poate depăși suma."
-            ).classes("text-body2")
-            ui.label("Pentru schemele reduse, Auto alege separat pentru fiecare joc dacă folosește metoda inversă, "
-                     f"pool-ul {LR_RESTRICTED_BASE} și Fixed Share.").classes("text-caption")
+                "Auto compară variantele simple cu schemele reduse în limita bugetului. "
+                "Caută mai multe extrageri cu 5+ fără să piardă la 4+ pe istoric."
+            ).classes("lr-form-hint").bind_visibility_from(auto_options, "value")
             if on_budget_plan is not None:
-                layout_preview = ui.label().classes("whitespace-pre-line text-subtitle2 text-weight-bold").props(
-                    'role="status" aria-live="polite" aria-label="Scheme LR propuse de Auto"'
-                ).bind_visibility_from(auto_options, "value")
-        with ui.row().classes("w-full flex-wrap items-center gap-x-4 gap-y-1") as manual_controls:
+                with ui.column().classes("w-full gap-1"):
+                    with ui.row().classes("items-center w-full justify-between gap-1"):
+                        price_note = ui.label().classes("text-caption")
+                        if budget_controls is not None:
+                            _scheme_price_picker(game, slider, budget_entry)
+                    layout_preview = ui.label().props(
+                        'role="status" aria-live="polite" aria-label="Prețul biletelor pentru tragerea următoare"'
+                    ).classes("sr-only")
+                    preview_rows = ui.element("div").classes("lr-preview w-full empty:hidden")
+                    preview_message = ui.label().classes("text-caption empty:hidden")
+        manual_hint = ui.label(
+            "La scheme reduse primești un singur cod LR, la prețul cu taxă cel mai apropiat de suma introdusă. "
+            "Prețul poate depăși suma. La distanțe egale se alege codul mai ieftin."
+        ).classes("lr-form-hint")
+        simple_hint = ui.label(
+            "La variante simple se caută mai multe extrageri cu 5+ fără scăderea scorului de 4+ pe aceeași variantă. "
+            "Suma include taxele. Ultimul bilet poate avea zone necompletate."
+        ).classes("text-caption")
+
+        experimental = ui.checkbox("Experimental · învățare online", value=False).classes("lr-online-select")
+        trial_hint = ui.label(
+            "Modelul folosește numai extragerile anterioare fiecărei zile. Variantele acoperă maximul posibil "
+            "de rezultate 5+ pentru numărul jucat. Un avantaj de predicție la 5+ nu este confirmat. "
+            "Limite în variante simple pentru 6/49, 5/40 și Joker, respectiv 130, 918 și 115."
+        ).classes("lr-form-hint")
+
+        def manual_simple_enabled():
+            return simple_choice is not None and not auto_options.value and simple_choice.value == "simple"
+
+        with ui.column().classes("w-full gap-1") as manual_box:
+            manual_controls = ui.row().classes("w-full flex-wrap items-center gap-x-4 gap-y-1")
+        with manual_controls:
             inverse = ui.switch("Metoda inversă", value=initial_inverse is True).props('aria-label="Metoda inversă"').tooltip(
                 "Reevaluează metodele pe numerele rămase după excluderea pool-ului normal."
             )
@@ -1100,19 +1621,35 @@ def lr_budget_panel(
             )
         auto_controls = None
         if auto_options is not None:
-            with manual_controls:
-                ui.label("Până la rezultatul Auto, bifele arată setările manuale.").classes(
-                    "w-full text-caption"
-                ).bind_visibility_from(auto_options, "value")
             for switch in (inverse, range_filter, selection_policy):
                 switch.bind_enabled_from(auto_options, "value", backward=lambda value: not value)
             auto_controls = ui.column().classes("w-full gap-1")
             auto_controls.set_visibility(False)
-            manual_controls.bind_visibility_from(auto_controls, "visible", backward=lambda showing: not showing)
-        ui.label("Sunt permise câte două numere consecutive. Limita se aplică în pool la schemele reduse "
-                 "și separat pe fiecare variantă simplă.").classes("text-caption")
+            manual_controls.bind_visibility_from(
+                auto_controls, "visible", backward=lambda showing: not showing and not manual_simple_enabled(),
+            )
+        with ui.element("details").classes("lr-details w-full") as more:
+            with ui.element("summary"):
+                ui.label("Criterii de selecție și tarife")
+            ui.label("Obiectiv · cel puțin 4 numere pe aceeași variantă").classes("text-body2 text-weight-bold")
+            if auto_options is not None:
+                ui.label(
+                    f"La scheme reduse, Auto testează metoda inversă, pool-ul {LR_RESTRICTED_BASE} și Fixed Share. "
+                    "Auto combină învățarea online cu alte clasamente și caută mai multe rezultate de 5+ "
+                    "fără pierdere la 4+. Când alege metoda de testat, la egalitate pe istoric la 5+ și 4+, "
+                    "Auto verifică acoperirea matematică la 5+ înaintea scorului la 3+. "
+                    "Dacă și acoperirea la 5+ este egală, variantele simple au prioritate la 6/49 și 5/40. "
+                    "La Joker concurează ambele tipuri fără preferință. Înainte de activare, Auto verifică "
+                    "rezultatele recente și acoperirea la ambele praguri."
+                ).classes("text-body2").bind_visibility_from(auto_options, "value")
+            if on_request_recommendation is not None:
+                ui.label("Pentru schemele reduse, generarea verifică Re-Bench și rulează validarea walk-forward. "
+                         "Variantele simple se verifică direct pe istoricul încărcat.").classes("text-body2")
+            tariff = ui.label(_tariff_note(draw_day)).classes("text-body2 empty:hidden")
+            ui.label("Sunt permise câte două numere consecutive. Limita se aplică în pool la schemele reduse "
+                     "și separat pe fiecare variantă simplă.").classes("text-body2")
 
-        with ui.column().classes("w-full gap-1 border-l-4 border-primary pl-3"):
+        with ui.column().classes("w-full gap-1 border-l-4 border-primary pl-3") as range_hint:
             low, high = LR_RESTRICTED_RANGE
             ui.label(
                 f"Șansa ca toate numerele principale extrase să fie între {low} și {high} inclusiv"
@@ -1128,12 +1665,31 @@ def lr_budget_panel(
                 ).bind_visibility_from(
                     game, "value", backward=lambda selected, game_id=lot.game_id: selected in ("all", game_id),
                 )
-        if on_request_recommendation is not None:
-            ui.label("Pentru schemele reduse, butonul verifică Re-Bench și rulează validarea walk-forward. "
-                     "Variantele simple 6/49 se verifică direct pe istoricul încărcat.").classes("text-caption")
+
+        range_hint.move(more)
+
+        def update_mode():
+            automatic = bool(auto_options and auto_options.value)
+            simple = manual_simple_enabled()
+            if budget_entry is not None and simple_choice is not None:
+                minimum = (minimum_simple_budget_bani(game.value, live_simple_day()) if simple
+                           else scheme_budget_bounds_bani()[0])
+                budget_entry.min = slider.min = budget_in_lei(minimum)
+            manual_hint.set_visibility(not automatic and not simple)
+            experimental.set_visibility(simple)
+            trial_hint.set_visibility(simple and bool(experimental.value))
+            simple_hint.set_visibility(simple and not experimental.value)
+            range_hint.set_visibility(not simple)
+            manual_controls.set_visibility(not simple and not (auto_controls and auto_controls.visible))
+            manual_box.set_visibility(not automatic and not simple)
+
+        update_mode()
         generate = ui.button(
             "Generează recomandarea", icon="confirmation_number", color="positive",
-        ).props("no-caps aria-busy=false").classes("w-full sm:w-auto sm:ml-auto")
+        ).props("no-caps unelevated text-color=dark aria-busy=false").classes("lr-generate w-full sm:w-auto sm:ml-auto")
+        pool_summary = ui.column().classes("lr-saved w-full min-w-0 gap-2 empty:hidden").props(
+            'id="lr-recommended-pools" role="region" aria-label="Pool recomandat" aria-live="polite"'
+        )
 
     with ui.expansion("Bilete și analiză", value=False).classes("w-full min-w-0") as panel:
         output = ui.column().classes("w-full min-w-0 gap-2 empty:hidden")
@@ -1162,48 +1718,60 @@ def lr_budget_panel(
             nonlocal applied_budget
             settings = selected_budget()
             auto_enabled = auto_options.value
-            key = settings, auto_enabled
+            simple = manual_simple_enabled()
+            target_day = live_simple_day()
+            key = settings, auto_enabled, simple, target_day
             if key == applied_budget:
                 return
             applied_budget = None
-            if auto_enabled and not layout_preview.is_deleted:
-                layout_preview.set_text("Se caută schemele LR pentru suma aleasă…")
+            if layout_preview.is_deleted:
+                return
+            preview_rows.clear()
+            draw_label.set_text(_date_label(target_day))
+            price_note.set_text("Taxe incluse" + (" · două trageri" if target_day == NEW_YEAR_DAY else ""))
+            tariff.set_text(_tariff_note(target_day))
+            preview_message.set_text("Se calculează prețul biletelor…")
+            layout_preview.set_text("")
             async with preview_lock:
                 def current():
-                    return not layout_preview.is_deleted and key == (selected_budget(), auto_options.value)
+                    return (not layout_preview.is_deleted and settings == selected_budget()
+                            and auto_enabled == auto_options.value and simple == manual_simple_enabled())
 
                 if not current() or key == applied_budget:
                     return
                 try:
-                    plans = await run.io_bound(recommend_games, *settings, single_scheme=True, allow_portfolio=auto_enabled)
+                    plans = [] if simple else await run.io_bound(
+                        reduced_layouts, *settings, auto=auto_enabled, target_day=target_day,
+                    )
+                    if not current():
+                        return
+                    if plans is None:
+                        preview_message.set_text("Calculul schemelor a fost întrerupt.")
+                        return
+                    rows = list(_budget_options(lotteries, settings, plans, target_day, auto=auto_enabled, simple=simple))
+                    preview_rows.clear()
+                    with preview_rows:
+                        _show_budget_options(rows, multiple=settings[2] is None, budget=budget_in_bani(settings[0]))
+                    preview_message.set_text("")
+                    layout_preview.set_text("\n".join(
+                        f"{name} · {kind} · {detail} · {_price(cost) if cost is not None else ''} · {gap}"
+                        for name, kind, detail, cost, gap in rows
+                    ))
                 except (ValueError, OSError) as exc:
                     if current():
-                        layout_preview.set_text(f"Scheme indisponibile. {exc}")
-                    return
-                if not current():
-                    return
-                if plans is None:
-                    layout_preview.set_text("Calculul schemelor a fost întrerupt.")
+                        preview_message.set_text(f"Preț indisponibil. {exc}")
                     return
                 applied_budget = key
-                on_budget_plan(plans)
-                if auto_enabled:
-                    lines = [f"Bilete propuse pentru {lei_text(settings[0])}"]
-                    for plan in plans:
-                        if (price := diverse_price(plan)) is not None:
-                            lines.append(f"{plan['game_name']} · 4 bilete × 3 variante simple · {_price(price)} "
-                                         f"cu taxe · referință cod 48 la {_price(plan['price_bani'])}")
-                            continue
-                        lines.append(f"{plan['game_name']} · {_recommended_codes(plan['tickets'])} · "
-                                     f"{_price(plan['price_bani'])} cu taxă")
-                    layout_preview.set_text("\n".join(lines))
+                if not simple:
+                    on_budget_plan(plans)
 
         def selected_method():
             return bool(inverse.value), bool(range_filter.value)
 
         def registration_settings():
             return (selected_budget(), selected_method(), bool(selection_policy.value),
-                    bool(auto_options and auto_options.value),
+                    bool(auto_options and auto_options.value), manual_simple_enabled(),
+                    manual_simple_enabled() and bool(experimental.value),
                     tuple(sorted(manual_choices.items())), tuple(control.value for control in scoring_controls))
 
         def clear_auto_results():
@@ -1215,12 +1783,24 @@ def lr_budget_panel(
             if auto_options is None or not auto_options.value or auto_controls.is_deleted:
                 return
             auto_controls.clear()
-            simple = {plan["game"] for plan in plans if plan.get("budget_mode") == DIVERSE_MODE}
+            by_game = {plan["game"]: plan for plan in plans}
             with auto_controls:
                 for game_id, _, config in jobs:
-                    if game_id in simple:
-                        ui.label(f"{game_options[game_id]} · Perechi și 12 variante simple pe patru bilete. "
+                    plan = by_game[game_id]
+                    if contest := plan["walk_forward"].get("auto_comparison"):
+                        ui.label(f"{game_options[game_id]} · {contest['selected']} · "
+                                 f"{_recommended_codes(plan['tickets'])}").classes("text-body2")
+                        continue
+                    if plan.get("budget_mode") == DIVERSE_MODE:
+                        evidence = plan["walk_forward"]
+                        method = _simple_method(evidence, evidence["selected"])
+                        ui.label(f"{game_options[game_id]} · {method} · {_recommended_codes(plan['tickets'])}. "
                                  "Codul 48 a fost folosit pentru comparație.").classes("text-body2")
+                        continue
+                    if plan["forecast"].get("selection_policy") == PATTERN_POLICY:
+                        ui.label(f"{game_options[game_id]} · Model probabilistic direct, pe urna integrală.").classes("text-body2")
+                        ui.label("Modelul a câștigat la numărul de extrageri cu 4+. "
+                                 "Pragul statistic nu condiționează alegerea.").classes("text-caption")
                         continue
                     with ui.row().classes("w-full flex-wrap items-center gap-x-4 gap-y-1"):
                         ui.label(game_options[game_id]).classes("text-body2 text-weight-bold")
@@ -1275,16 +1855,17 @@ def lr_budget_panel(
 
             return release
 
-        shown_pools = None
+        shown_pools = saved_filter = None
 
         def show_pools(records):
-            nonlocal shown_pools
+            nonlocal shown_pools, saved_filter
             if records is shown_pools or pool_summary.is_deleted:
                 return
             pool_summary.clear()
+            saved_filter = None
             if records:
                 with pool_summary:
-                    _show_recommended_pools(records, game_options)
+                    saved_filter = _saved_tickets(records, game_options, game.value)
             shown_pools = records
 
         async def refresh_saved_pools():
@@ -1390,11 +1971,16 @@ def lr_budget_panel(
 
                     def obsolete():
                         return (current != revision or not panel.value or output.is_deleted
-                                or selected_budget() != budget_settings or selected_method() != method_settings
-                                or bool(selection_policy.value) != fixed_share
-                                or bool(auto_options and auto_options.value) != auto_enabled)
+                                or registration_settings() != settings_at_start)
 
                     try:
+                        if manual_simple_enabled():
+                            comparison.clear()
+                            if experimental.value:
+                                show_status("Generează variantele experimentale pentru a vedea rezultatele testului.")
+                            else:
+                                show_status("Apasă „Generează recomandarea” pentru a compara clasamentele pe variantele simple.")
+                            return
                         if on_budget_plan is not None and layout_preview is None and applied_budget != budget_settings:
                             templates = await run.io_bound(recommend_games, *budget_settings,
                                                            single_scheme=True, allow_portfolio=False)
@@ -1408,10 +1994,15 @@ def lr_budget_panel(
                             comparison.clear()
                             show_status("Apasă „Generează recomandarea” pentru a alege și valida opțiunile.")
                             return
-                        fingerprint, inputs = await run.io_bound(_budget_input_snapshot, forecast_inputs, game_id, budget_settings)
+                        # Reproduce the same code in the range analysis and in the
+                        # nominal historical replay, then charge the draw price once.
+                        day = live_simple_day() if layout_preview is not None else None
+                        fingerprint, inputs = await run.io_bound(
+                            _budget_input_snapshot, forecast_inputs, game_id, budget_settings, day,
+                        )
                         if obsolete():
                             continue
-                        analysis_key = (budget_settings, inverse_mode, fixed_share, fingerprint)
+                        analysis_key = (budget_settings, day, inverse_mode, fixed_share, fingerprint)
                         if cached_analysis is None or cached_analysis[0] != analysis_key:
                             comparison.clear()
                             games = [game_id] if game_id else [key for key in game_options if key != "all"]
@@ -1455,9 +2046,12 @@ def lr_budget_panel(
                             selections[gid] = limits
                         show_status(f"Se generează biletele pentru {lei_text(amount)}…")
                         options = {"selection_policy": ONLINE_TICKET_EXPERTS} if fixed_share else {}
-                        plans = await run.io_bound(_generate_selection, amount, goal, selections, inputs, inverse_mode, **options)
+                        plans = await run.io_bound(
+                            _generate_selection, amount, goal, selections, inputs, inverse_mode, **options,
+                        )
                         if plans is None:
                             raise RuntimeError("Generarea biletelor a fost întreruptă.")
+                        plans = _manual_prices(plans, amount, day)
                         if auto_reports:
                             for plan in plans:
                                 if report := auto_reports.get(plan["game"]):
@@ -1520,11 +2114,19 @@ def lr_budget_panel(
             registration = registration_settings()
             await calculate()
 
-        async def generate_after_rebench(jobs, still_current, profiles, validation_results=None, *, simple_reference=None):
+        async def generate_after_rebench(jobs, still_current, profiles, validation_results=None, *,
+                                         manual_simple=False, catalog_plans=None):
             nonlocal revision, automatic_scope, registration, cached_analysis, displayed, waiting_for_choice
             nonlocal validated_settings
-            if not jobs or automatic_scope is not None or not still_current():
+            if not jobs or automatic_scope is not None or not still_current() or manual_simple != manual_simple_enabled():
                 return False
+            if manual_simple:
+                prior_check = still_current
+                chosen = registration_settings()
+                def still_current():
+                    return prior_check() and chosen == registration_settings()
+                if experimental.value:
+                    jobs = [(g, h, dict(config, experimental_online=True)) for g, h, config in jobs]
             automatic_scope = still_current
             validated_settings = None
             revision += 1
@@ -1541,26 +2143,34 @@ def lr_budget_panel(
                 await preview_idle.wait()
                 if not still_current():
                     return False
-                expected_games = set(profiles)
-                if simple_reference is None:
-                    plans, inputs = await run.io_bound(_generate_rebench_tickets, jobs, profiles)
+                settings = jobs[0][2]
+                requested = settings.get("requested_budget_lei", settings["budget_lei"])
+                if manual_simple:
+                    expected_games = {game for game, _, _ in jobs}
+                    result = await run.io_bound(_generate_simple_tickets, jobs, live_simple_day())
+                elif catalog_plans is not None:
+                    expected_games = {game for game, _, _ in jobs}
+                    inputs = dict(histories={g: h for g, h, _ in jobs}, lookback=settings["lookback"],
+                                  joker_size=settings["joker_size"], hit_target=4,
+                                  requested_budget_lei=requested, target_day=live_simple_day())
+                    finalists = await run.io_bound(_auto_finalists, catalog_plans, inputs)
+                    if not finalists or not all(p["walk_forward"].get("auto_comparison") for p in finalists):
+                        raise ValueError("Lipsește comparația finală Auto pentru selecția salvată.")
+                    result = finalists, inputs
                 else:
-                    (game_id, source, config), = jobs
-                    if (game_id != "6/49" or "auto_options" not in config or diverse_price(simple_reference) is None
-                            or simple_reference["budget_bani"] != budget_in_bani(config["budget_lei"])):
-                        raise ValueError("Repartizarea simplă nu corespunde selecției Auto.")
-                    expected_games = {game_id}
-                    inputs = {"histories": {game_id: source}, "lookback": config["lookback"], "hit_target": 4}
-                    plans = await run.io_bound(diversify_auto, [simple_reference], inputs)
-                    if plans is None:
-                        raise RuntimeError("Validarea variantelor simple a fost întreruptă.")
+                    expected_games = set(profiles)
+                    result = await run.io_bound(_generate_rebench_tickets, jobs, profiles)
+                if result is None:
+                    raise RuntimeError("Generarea biletelor a fost întreruptă.")
+                plans, inputs = result
                 if not still_current():
                     return False
                 ready = ({plan["game"] for plan in plans if plan.get("tickets") and not plan.get("forecast_error")
                           and refinement_complete(plan)} == expected_games)
                 registered, errors = [], {}
                 if ready:
-                    if simple_reference is None and (validation_results is not None or on_request_recommendation is not None):
+                    if (not manual_simple and catalog_plans is None
+                            and (validation_results is not None or on_request_recommendation is not None)):
                         if not validation_results or set(validation_results) != set(profiles):
                             raise ValueError("Lipsește validarea pentru unul dintre jocurile selectate.")
                         configs = {game: config for game, _, config in jobs}
@@ -1570,13 +2180,16 @@ def lr_budget_panel(
                             plan["walk_forward"] = _ticket_validation(
                                 plan, validation_results[game], auto_job=config if config.get("auto_options_result") else None,
                             )
-                        if (configs.get("6/49", {}).get("auto_options_result") is not None
-                                and any(diverse_price(plan) is not None for plan in plans)):
-                            plans = await run.io_bound(diversify_auto, plans, inputs)
+                        if any(config.get("auto_options_result") and selects_official_layout(config.get("budget_mode"))
+                               for config in configs.values()):
+                            inputs = {**inputs, "requested_budget_lei": requested, "target_day": live_simple_day()}
+                            plans = await run.io_bound(_auto_finalists, plans, inputs)
                             if not still_current():
                                 return False
                             if plans is None:
-                                raise RuntimeError("Validarea variantelor simple a fost întreruptă.")
+                                raise RuntimeError("Comparația finală Auto a fost întreruptă.")
+                        else:
+                            plans = _manual_prices(plans, requested, live_simple_day())
                     if not await run.io_bound(_same_rebench_histories, forecast_inputs, inputs["histories"]):
                         raise ValueError("Istoricul disponibil s-a schimbat în timpul validării.")
                     if not still_current():
@@ -1590,15 +2203,15 @@ def lr_budget_panel(
                     pools = [
                         {**entry, "tickets": plans_by_game[entry["game"]]["tickets"],
                          "price_bani": plans_by_game[entry["game"]]["price_bani"],
+                         "settings": {**(entry.get("settings") or {}), "budget_bani": budget_in_bani(requested)},
                          "walk_forward": plans_by_game[entry["game"]].get("walk_forward")}
                         for entry in registered
                     ]
                     recommendation_state[_LATEST_POOLS] = pools
                     show_pools(pools)
                 if not output.is_deleted:
-                    settings = jobs[0][2]
                     if confirmed or on_request_recommendation is None:
-                        display(plans, settings["budget_lei"], settings["objective"], registered, errors,
+                        display(plans, requested, settings["objective"], registered, errors,
                                 confirmed=confirmed and on_request_recommendation is not None)
                         if confirmed:
                             display_auto_results(jobs, plans)
@@ -1613,7 +2226,7 @@ def lr_budget_panel(
                 return confirmed
             except Exception as exc:
                 if not output.is_deleted and still_current():
-                    show_status(f"Recomandarea după Re-Bench s-a oprit. {exc}")
+                    show_status(f"Generarea recomandării s-a oprit. {exc}")
                 raise
             finally:
                 automatic_scope = None
@@ -1629,6 +2242,7 @@ def lr_budget_panel(
             clear_auto_results()
             if callback is not None:
                 callback(control.value)
+            update_mode()
             return refresh()
 
         if on_generation_ready is not None:
@@ -1641,11 +2255,23 @@ def lr_budget_panel(
         on_budget_click(generate, on_request_recommendation or generate_and_register, slider, budget_entry)
         if auto_options is not None:
             auto_options.on_value_change(lambda: change_selection(on_auto_options_change, auto_options))
+        if simple_choice is not None:
+            simple_choice.on_value_change(lambda: change_selection(
+                lambda value: on_simple_change(value == "simple"), simple_choice,
+            ))
+        experimental.on_value_change(lambda: change_selection(None, experimental))
         inverse.on_value_change(lambda: change_method(refresh))
         range_filter.on_value_change(lambda: change_method(calculate))
         selection_policy.on_value_change(lambda: change_selection(on_fixed_share_change, selection_policy))
-        slider.on_value_change(show_recommendation)
-        game.on_value_change(lambda: change_selection(on_game_change, game))
+        # A price change alone should not open the expensive analysis panel.
+        slider.on_value_change(refresh if on_request_recommendation is not None else show_recommendation)
+
+        def change_game():
+            if saved_filter is not None and not saved_filter.is_deleted:
+                saved_filter.set_value(game.value if game.value in saved_filter.options else "all")
+            return change_selection(on_game_change, game)
+
+        game.on_value_change(change_game)
         for control in scoring_controls:
             control.on_value_change(refresh)
         return refresh

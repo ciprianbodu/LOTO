@@ -8,6 +8,7 @@ from threading import Lock
 
 _lock = Lock()
 _revision = None
+_generation = 0
 _certificates = None
 
 
@@ -38,11 +39,18 @@ def certificate_snapshot(directory):
         return _load_certificates(Path(directory))
 
 
-def refresh_catalog(directory):
+def _tariffs():
     from covering import lr_portfolio
     from loto_enterprise.core.lotteries import games_for_country
 
-    global _revision
+    tariffs = [(lot.game_id, lot.price, lot.per_ticket, lot.draw_n, lot.pick_n,
+                lot.max_n, lot.geo.second.max_n if lot.geo.second else 0)
+               for lot in games_for_country("RO")]
+    return repr((tariffs, lr_portfolio.FEE_BANI)).encode("ascii")
+
+
+def refresh_catalog(directory):
+    global _revision, _generation
     with _lock:
         root = Path(directory)
         signature = sha256()
@@ -54,12 +62,21 @@ def refresh_catalog(directory):
                 signature.update(sha256(path.read_bytes()).digest())
         certificate_hash, _ = _load_certificates(root, refresh=True)
         signature.update(bytes.fromhex(certificate_hash))
-        tariffs = [(lot.game_id, lot.price, lot.per_ticket, lot.draw_n, lot.pick_n,
-                    lot.max_n, lot.geo.second.max_n if lot.geo.second else 0)
-                   for lot in games_for_country("RO")]
-        signature.update(repr((tariffs, lr_portfolio.FEE_BANI)).encode("ascii"))
-        _revision = root, signature.digest()
+        signature.update(_tariffs())
+        revision = root, signature.digest()
+        if revision != _revision:
+            _revision = revision
+            # A second reader may observe a replacement and then its restoration.
+            _generation += 1
         return signature.hexdigest()
+
+
+def replay_catalog_version(directory, *, refresh=False):
+    """Rehash at replay boundaries, check concurrent revisions and prices between days."""
+    if refresh:
+        refresh_catalog(directory)
+    with _lock:
+        return _generation, Path(directory), _tariffs()
 
 
 class _SkipMemoization(Exception):

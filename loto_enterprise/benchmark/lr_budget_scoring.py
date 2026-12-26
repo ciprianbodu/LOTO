@@ -128,7 +128,17 @@ def evaluate_budget_recipes(layout, scheme, lot, frame, matrix, dates, game, urn
         return {"error": "Obiectivul comun nu a putut fi evaluat pe biletele disponibile.",
                 "n_eval": recipes[winner]["n_eval"], "portfolio_refinement": recipe.portfolio_refinement}
     for u, name, choices in zip(urns, winner, (main_recipes, bonus_recipes)):
-        u["decision"].update(
+        # A ticket winner can replace the original pool scorer. Never inherit
+        # that scorer's failure status or assume the replacement passed its gate.
+        fit = u["decision"]
+        if choices[name] != fit["members"] and "qualified_methods" in fit:
+            fit["fallback"] = False
+            fit["low_confidence"] = any(
+                member["method"] not in fit["qualified_methods"] for member in choices[name]
+            )
+        u["fallback"] = bool(fit.get("fallback"))
+        u["low_confidence"] = bool(fit.get("low_confidence"))
+        fit.update(
             members=choices[name], portfolio_objective=objective, evaluated=recipes[winner]["objective_evaluated"],
             reference_members=[], reference_policy=LIVE_BUDGET_REFERENCE if inverse else None,
         )

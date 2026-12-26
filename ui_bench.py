@@ -272,12 +272,11 @@ def _decision_entry(folds_game_key: str, pool: int) -> dict:
 
 
 def _decision_low_confidence(entry: dict) -> bool | None:
-    """Decizia a căzut pe ramura de FALLBACK (nicio metodă n-a bătut random consistent)?
+    """Nicio metodă nu a trecut pragul de consistență?
 
     True/False, sau None dacă nu se poate ști. Citim `low_confidence` (cheie nouă)
     și, pentru best_methods.json scrise de decizia VECHE (fără cheia asta),
-    deducem din `qualifying_methods == 0` — decision.py scrie 0 exact pe ramurile
-    de fallback (`len(qualifying)` e 0 acolo)."""
+    deducem din `qualifying_methods == 0`. Numai `fallback` indică o înlocuire."""
     if not entry:
         return None
     if "low_confidence" in entry:
@@ -962,8 +961,7 @@ def _render_bench_leaderboard_slice(
     # secundar e cel al deciziei (lift + consistență), altfel nu promite identitate.
     if _conf_ok and _lift_ok and _dec_low is True:
         label += (
-            " · fallback ca decizia (eligibilitate structurală → Wilson → "
-            "medie hituri; nicio metodă n-a trecut poarta)"
+            " · încredere scăzută (eligibilitate structurală → Wilson → medie hituri)"
         )
     elif _conf_ok and _lift_ok:
         if _gate_applied:
@@ -1251,12 +1249,12 @@ def _render_bench_leaderboard_slice(
                     "nu există decizie salvată (best_methods.json lipsește sau fără acest "
                     "joc/pool) — producția folosește frequency până la Re-Bench"
                 )
+            elif _dec.get("fallback"):
+                _why = "lipsesc date utilizabile pentru comparație și s-a aplicat metoda de rezervă"
             elif _dec_low is True:
                 _why = (
-                    "nicio metodă n-a bătut random consistent (≥"
-                    f"{_cons_pct}% din ferestre) → decizia a căzut pe "
-                    "ramura CONSERVATOARE de fallback: alegerea nu e o dovadă de "
-                    "superioritate, diferențele sunt zgomot"
+                    "nicio metodă nu a depășit reperul aleatoriu în cel puțin "
+                    f"{_cons_pct}% din ferestre. Încrederea în alegere este scăzută"
                 )
             elif _gate_applied:
                 _why = "decizia e dintr-un bench mai vechi decât folds.csv"
@@ -1277,13 +1275,14 @@ def _render_bench_leaderboard_slice(
                 f"ℹ️ Lista e sortată după {_ord}; cap: {winner[0]}. Metoda ALEASĂ "
                 f"({chosen_name}, marcată 🎯) diferă fiindcă {_why}."
             ).classes("text-caption text-grey")
-        elif _dec_low is True:
-            # Chiar și când ALEASĂ == #1, ramura de fallback trebuie spusă: „câștigătorul"
-            # nu a bătut hazardul consistent.
+        elif _dec.get("fallback"):
             ui.label(
-                f"⚠️ Decizia pentru acest pool e pe ramura de FALLBACK: nicio metodă n-a "
-                f"bătut random în ≥{_cons_pct}% din ferestre. "
-                f"Alegerea e conservatoare — diferențele dintre metode sunt zgomot."
+                f"⚠️ S-a aplicat metoda de rezervă {chosen_name} din lipsa datelor utilizabile."
+            ).classes("text-caption text-warning")
+        elif _dec_low is True:
+            ui.label(
+                f"⚠️ Încredere scăzută. Nicio metodă nu a depășit reperul aleatoriu "
+                f"în cel puțin {_cons_pct}% din ferestre."
             ).classes("text-caption text-warning")
         _mult = _multiplicity_note(_current_dec or _dec)
         if _mult and _dec_low is not True:

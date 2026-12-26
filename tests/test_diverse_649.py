@@ -8,7 +8,7 @@ from random import Random
 import numpy as np
 import pytest
 
-from covering.diverse_649 import coverage_counts, diverse_rows
+from covering.diverse_649 import coverage_counts, diverse_rows, simple_tickets
 from loto_enterprise.core.ranking import longest_consecutive_run
 
 
@@ -43,8 +43,9 @@ def test_reject_incomplete_or_invalid_ranking(invalid):
         diverse_rows(invalid)
 
 
-def test_histogram_agrees_with_every_draw():
-    rows = diverse_rows(np.random.default_rng(42).permutation(np.arange(1, 50)))
+@pytest.mark.parametrize("size,three,four", [(12, 3_015_988, 165_648), (10, 2_547_540, 138_040)])
+def test_histogram_agrees_with_every_draw(size, three, four):
+    rows = diverse_rows(np.random.default_rng(42).permutation(np.arange(1, 50)), size)
     # Twelve base-eight digits store independent hit counters with no carries.
     masks = np.array([sum(1 << (3 * i) for i, row in enumerate(rows) if x in row)
                       for x in range(1, 50)], dtype=np.int64)
@@ -59,6 +60,22 @@ def test_histogram_agrees_with_every_draw():
         hits = np.maximum(best[draws & ((1 << 18) - 1)], best[draws >> 18])
         histogram += np.bincount(hits.ravel(), minlength=7)
     assert sum(histogram) == comb(49, 6)
-    assert tuple(histogram) == coverage_counts()
-    assert sum(histogram[3:]) == 3_015_988
-    assert sum(histogram[4:]) == 165_648
+    assert tuple(histogram) == coverage_counts(size)
+    assert sum(histogram[3:]) == three
+    assert sum(histogram[4:]) == four
+
+
+def test_ten_rows_share_only_the_top_eleven_and_never_repeat_within_a_slip():
+    rng = Random(20261221)
+    labels = list(range(1, 50))
+    for ranking in (labels, labels[::-1], *(rng.sample(labels, 49) for _ in range(250))):
+        tickets = simple_tickets(ranking, 10)
+        assert list(map(len, tickets)) == [3, 2, 3, 2]
+        rows = [z["numbers"] for ticket in tickets for z in ticket]
+        assert Counter(n for row in rows for n in row) == Counter(ranking + ranking[:11])
+        assert all(len(set(row)) == 6 and longest_consecutive_run(row) <= 2 for row in rows)
+        assert all(len(set(a) & set(b)) <= 1 for a, b in combinations(rows, 2))
+        for ticket in tickets:
+            assert len({n for z in ticket for n in z["numbers"]}) == len(ticket) * 6
+    with pytest.raises(ValueError):
+        diverse_rows(labels, 11)

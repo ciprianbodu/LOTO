@@ -185,7 +185,11 @@ def _compact_profile(entry, finished_at):
         fields = ("game_key", "name", "pool_size", "target", "eligible_count", "decision")
         if not all(field in urn for field in fields):
             return None
-        urns.append({field: urn[field] for field in fields})
+        profile = {field: urn[field] for field in fields}
+        for flag in ("fallback", "low_confidence"):
+            if flag in decision or flag in urn:
+                profile[flag] = decision.get(flag, urn.get(flag))
+        urns.append(profile)
     captured_settings = {key: settings[key] for key in _PROFILE_SETTINGS}
     for key in ("budget_lei", "budget_mode", "objective", "auto_range_policy", "selection_policy", "auto_options",
                 "auto_protocol", "auto_options_result", "manual_fixed_share", "restricted_range"):
@@ -426,6 +430,7 @@ def _decision_summary(entry, finished_at):
             "members": members, "reference_members": decision.get("reference_members") or [],
             "evaluated": decision.get("evaluated"), "folds": decision.get("folds") or urn.get("folds"),
             "target": decision.get("target", urn.get("target")), "fallback": decision.get("fallback", urn.get("fallback")),
+            "low_confidence": decision.get("low_confidence", urn.get("low_confidence")),
         })
     if not urns:
         return None
@@ -759,6 +764,29 @@ def _portfolio_comparison(selection):
         ).classes("w-full min-w-0")
 
 
+def lr_selection_flags(selection):
+    """Older LR reports used one flag for fallback and low confidence."""
+    decision = selection.get("decision") or {}
+    fallback = decision.get("fallback", selection.get("fallback"))
+    low = decision.get("low_confidence", selection.get("low_confidence"))
+    if type(low) is not bool:
+        low = None
+        # These sources mark an actual substitution independently of Re-Bench.
+        if (fallback is True and not selection.get("no_decision")
+                and selection.get("source") not in ("paid_budget", "training_frequency")):
+            fallback = None
+    return fallback if type(fallback) is bool else None, low
+
+
+def lr_selection_note(selection):
+    fallback, low = lr_selection_flags(selection)
+    if low is None and fallback is None:
+        if selection.get("fallback") or (selection.get("decision") or {}).get("fallback"):
+            return " · raport vechi, fără distincție între rezervă și încredere scăzută"
+        return ""
+    return (" · metodă de rezervă" if fallback else "") + (" · încredere scăzută" if low else "")
+
+
 def _urn_report(urn):
     with ui.column().classes("w-full min-w-0 gap-1"):
         ui.label(urn["name"]).classes("text-subtitle2 text-weight-bold")
@@ -770,8 +798,7 @@ def _urn_report(urn):
         if error := urn.get("error"):
             ui.label(error).classes("text-warning").props('role="status"')
         if method := urn.get("method"):
-            selection = f"Metodă de rezervă sau avantaj nedemonstrat · {method}" if urn.get("fallback") else f"Metoda selectată · {method}"
-            ui.label(selection).classes("text-body2")
+            ui.label(f"Metoda selectată · {method}{lr_selection_note(urn)}").classes("text-body2")
         if folds := urn.get("folds"):
             ui.label("Ferestre de validare · " + ", ".join(f"{pct}%" for pct in folds)).classes("text-caption")
         if rows := urn.get("rows"):
@@ -902,7 +929,8 @@ def _historical_decision(summary):
         for urn in summary["urns"]:
             details = ", ".join(f"{m['method']} ({100 * m['weight']:.1f}%)" for m in urn.get("members") or ())
             sample = f" · {urn['evaluated']} extrageri evaluate" if urn.get("evaluated") else ""
-            ui.label(f"{urn.get('urn') or ''} · {details or urn.get('method')}{sample}").classes("text-body2")
+            ui.label(f"{urn.get('urn') or ''} · {details or urn.get('method')}{sample}"
+                     f"{lr_selection_note(urn)}").classes("text-body2")
 
 
 def lr_rebench_panel(source_for=None):

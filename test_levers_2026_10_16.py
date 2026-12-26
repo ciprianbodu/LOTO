@@ -45,8 +45,13 @@ def _dominates(q, p, top):
 @pytest.mark.parametrize("guarantee", [5, 6])
 @pytest.mark.parametrize("budget", [65, 100, 120])
 def test_high_guarantee_budget_takes_the_certified_g4_design(guarantee, budget, monkeypatch):
+    import covering.lr_schemes as lrs
+
     stored = bd._designs(16, 6, 4).get(budget)
     assert stored
+    # Above Cod 59 (112 variants) a certified padded LR scheme can win at 120;
+    # this lever is measured against the in-process search alone.
+    monkeypatch.setattr(lrs, "padded_lr_candidates", lambda *a, **k: [])
     after, _ = generate_wheel("hitcover", POOL, 6, guarantee, budget, SCORES, draw_n=6, max_num=49)
     monkeypatch.setattr(bd, "_stored", lambda *a, **k: None)
     monkeypatch.setattr(dispatch, "improve_with_lower_guarantees", lambda *a, **k: (a[1], {"applied": False}))
@@ -95,8 +100,10 @@ def test_guarantee_equal_to_pick_gains_against_the_old_construction(monkeypatch)
         return _p(wheel, 6, 40)
 
     current = tickets()
-    # Reconstruct the two October algorithms before December's final-profile swaps.
+    # Reconstruct the two October algorithms before December's final-profile swaps
+    # and the certified adoption of final lower-guarantee wheels.
     monkeypatch.setattr(final_profile, "final_profile_applies", lambda *a, **k: False)
+    monkeypatch.setattr(dispatch, "_adopt_final_lower_guarantees", lambda *a: (a[-2], a[-1]))
     october = tickets()
     monkeypatch.setattr(dispatch, "improve_with_lower_guarantees", lambda *a, **k: (a[1], {"applied": False}))
     before = tickets()
