@@ -349,6 +349,141 @@ def certified_refinement_applies(v, pick, guarantee, cap, condition=0):
     return cap == 0 and guarantee <= pick - 2 and (guarantee <= 3 or v <= 22)
 
 
+def _refine_higher_targets_exact(v, pick, guarantee, cap, tickets):
+    """Second-stage deterministic local search targeting uncovered (g+1)-subsets.
+
+    Particularly effective on uncapped 100% covers and high-coverage capped
+    wheels where uncovered g-subsets are already empty or scarce. Certified
+    independently against the Stage 1 incumbent via `_bounded_hit_profile`.
+    """
+    g = int(guarantee)
+    g1 = g + 1
+    if g1 > pick or cap <= 1 or len(tickets) != cap or math.comb(v, g1) > 60_000:
+        return tuple(tickets)
+    rng = random.Random((v << 24) | (pick << 16) | (g << 8) | 0x7A11)
+    sel = [tuple(t) for t in tickets]
+    sel_set = set(sel)
+    cnt_g: dict = {}
+    cnt_g1: dict = {}
+    pos: dict = {}
+    uncovered_g: set = set(itertools.combinations(range(v), g))
+    uncovered_g1: set = set(itertools.combinations(range(v), g1))
+
+    def groups(ticket):
+        return (
+            frozenset(itertools.combinations(ticket, g)),
+            frozenset(itertools.combinations(ticket, g1)),
+        )
+
+    selected_groups = [groups(t) for t in sel]
+    for t, (groups_g, groups_g1) in zip(sel, selected_groups):
+        for c in groups_g:
+            cnt_g[c] = cnt_g.get(c, 0) + 1
+            uncovered_g.discard(c)
+        for c in groups_g1:
+            cnt_g1[c] = cnt_g1.get(c, 0) + 1
+            uncovered_g1.discard(c)
+        for p in t:
+            pos[p] = pos.get(p, 0) + 1
+    if not uncovered_g1:
+        return tuple(sel)
+    universe = range(v)
+    evals = 0
+
+    def apply(i, tj, candidate_groups):
+        ti = sel[i]
+        sel_set.discard(ti)
+        sel_set.add(tj)
+        old_g, old_g1 = selected_groups[i]
+        new_g, new_g1 = candidate_groups
+        for c in old_g - new_g:
+            cnt_g[c] -= 1
+            if cnt_g[c] == 0:
+                del cnt_g[c]
+                uncovered_g.add(c)
+        for c in new_g - old_g:
+            if c not in cnt_g:
+                uncovered_g.discard(c)
+            cnt_g[c] = cnt_g.get(c, 0) + 1
+        for c in old_g1 - new_g1:
+            cnt_g1[c] -= 1
+            if cnt_g1[c] == 0:
+                del cnt_g1[c]
+                uncovered_g1.add(c)
+        for c in new_g1 - old_g1:
+            if c not in cnt_g1:
+                uncovered_g1.discard(c)
+            cnt_g1[c] = cnt_g1.get(c, 0) + 1
+        for p in ti:
+            pos[p] -= 1
+        for p in tj:
+            pos[p] = pos.get(p, 0) + 1
+        sel[i] = tj
+        selected_groups[i] = candidate_groups
+
+    for _pas in range(_REFINE_MAX_PASSES):
+        if not uncovered_g1:
+            break
+        improved = False
+        cands = []
+        if uncovered_g:
+            pool_g = list(uncovered_g)
+            rng.shuffle(pool_g)
+            for tgt in pool_g[: _REFINE_CANDIDATES // 3]:
+                rest = [x for x in universe if x not in tgt]
+                cands.append(tuple(sorted(tgt + tuple(rng.sample(rest, pick - g)))))
+        pool_g1 = list(uncovered_g1)
+        rng.shuffle(pool_g1)
+        want_g1 = (_REFINE_CANDIDATES * 3) // 4 - len(cands)
+        for tgt1 in pool_g1[: max(0, want_g1)]:
+            if pick == g1:
+                cands.append(tuple(sorted(tgt1)))
+            else:
+                rest = [x for x in universe if x not in tgt1]
+                cands.append(tuple(sorted(tgt1 + tuple(rng.sample(rest, pick - g1)))))
+        for _ in range(_REFINE_CANDIDATES - len(cands)):
+            cands.append(tuple(sorted(rng.sample(universe, pick))))
+        candidates = [(candidate, groups(candidate)) for candidate in cands]
+        for i, ti in enumerate(sel):
+            old_g, old_g1 = selected_groups[i]
+            unique_g = frozenset(c for c in old_g if cnt_g[c] == 1)
+            unique_g1 = frozenset(c for c in old_g1 if cnt_g1[c] == 1)
+            essential = frozenset(p for p in ti if pos[p] == 1)
+            best = None
+            for tj, candidate_groups in candidates:
+                evals += 1
+                if evals > _REFINE_MAX_EVALS:
+                    return tuple(sel)
+                if tj in sel_set or not essential.issubset(tj):
+                    continue
+                new_g, new_g1 = candidate_groups
+                dg = _replacement_gain(cnt_g, unique_g, new_g)
+                if dg < 0:
+                    continue
+                d = (dg, _replacement_gain(cnt_g1, unique_g1, new_g1))
+                if d > (0, 0) and (best is None or d > best[0]):
+                    best = (d, tj, candidate_groups)
+            if best is not None:
+                apply(i, best[1], best[2])
+                improved = True
+        if not improved:
+            break
+    return tuple(sel)
+
+
+def _dominates_bounded_profile(v: int, pick: int, guarantee: int, before, after) -> bool:
+    for target in (guarantee, guarantee + 1):
+        if after[target][target] < before[target][target]:
+            return False
+    strict = False
+    for size in range(3, min(v, MAX_CERTIFIED_DRAW) + 1):
+        for target in range(3, min(size, pick) + 1):
+            if after[size][target] < before[size][target]:
+                return False
+            strict |= after[size][target] > before[size][target]
+    return strict
+
+
 def _refine_capped_cover(v, pick, guarantee, cap, tickets, *, uncapped: bool = False):
     """Keep legacy geometry unless an exact hit-profile improvement is proved.
 
@@ -357,7 +492,8 @@ def _refine_capped_cover(v, pick, guarantee, cap, tickets, *, uncapped: bool = F
     input. Dominance at every intersection size up to six and hit threshold >=3
     proves no loss of 3+/4+/5+/6 odds for uniform draws of at most six numbers,
     while separately protecting the classical guarantee and the next subgroup size.
-    Larger pools keep the previous output without exponential allocation.
+    Stage 2 subsequently targets uncovered (g+1)-subsets and is certified
+    against the Stage 1 winner, guaranteeing monotonic improvement.
     """
     baseline = tuple(tickets) if uncapped else _legacy_refine_capped_cover(v, pick, guarantee, cap, tickets)
     query_cap = 0 if uncapped else cap
@@ -365,22 +501,20 @@ def _refine_capped_cover(v, pick, guarantee, cap, tickets, *, uncapped: bool = F
         return baseline
     if uncapped and len(baseline) > MAX_CERTIFIED_UNCAPPED_TICKETS:
         return baseline
-    candidate = _refine_capped_cover_exact(v, pick, guarantee, cap, baseline)
-    if candidate == baseline:
-        return baseline
     limit = max(MAX_CERTIFIED_DRAW, int(guarantee) + 1)
-    before = _bounded_hit_profile(v, baseline, limit)
-    after = _bounded_hit_profile(v, candidate, limit)
-    for target in (guarantee, guarantee + 1):
-        if after[target][target] < before[target][target]:
-            return baseline
-    strict = False
-    for size in range(3, min(v, MAX_CERTIFIED_DRAW) + 1):
-        for target in range(3, min(size, pick) + 1):
-            if after[size][target] < before[size][target]:
-                return baseline
-            strict |= after[size][target] > before[size][target]
-    return candidate if strict else baseline
+    incumbent = baseline
+    inc_prof = _bounded_hit_profile(v, incumbent, limit)
+    stage1 = _refine_capped_cover_exact(v, pick, guarantee, cap, baseline)
+    if stage1 != incumbent:
+        prof1 = _bounded_hit_profile(v, stage1, limit)
+        if _dominates_bounded_profile(v, pick, guarantee, inc_prof, prof1):
+            incumbent, inc_prof = stage1, prof1
+    stage2 = _refine_higher_targets_exact(v, pick, guarantee, cap, incumbent)
+    if stage2 != incumbent:
+        prof2 = _bounded_hit_profile(v, stage2, limit)
+        if _dominates_bounded_profile(v, pick, guarantee, inc_prof, prof2):
+            incumbent = stage2
+    return incumbent
 
 
 @lru_cache(maxsize=64)

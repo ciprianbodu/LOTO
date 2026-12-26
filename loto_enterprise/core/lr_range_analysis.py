@@ -79,12 +79,15 @@ def _dynamic_predictor(matrix, bounds, days, scheme, universe, indicators, lookb
                 scores.reshape(-1, universe), pool_size=width, universe=universe, eligible_numbers=eligible,
                 max_run=LR_MAX_CONSECUTIVE_RUN,
             ).reshape(len(scores), count, width)
-            totals = np.zeros((count, 1), dtype=int)
+            thresholds = tuple(range(4, len(scheme.variants[0]) + 1))
+            totals = np.zeros((count, len(thresholds)), dtype=int)
             if len(inner):
                 columns = ranked[which_day].astype(np.intp) - 1
                 matches = outcomes[np.arange(len(which_day))[:, None, None], columns]
-                totals[:, 0] = (counter(matches) >= 4).sum(axis=0)
-            winner, _ = _winner(totals, len(inner), (4,))
+                hits = counter(matches)
+                for k, th in enumerate(thresholds):
+                    totals[:, k] = (hits >= th).sum(axis=0)
+            winner, _ = _winner(totals, len(inner), thresholds)
             if unavailable[winner]:
                 winner = 0
             return ranked[-1, winner].astype(int)

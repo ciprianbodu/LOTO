@@ -32,12 +32,14 @@ from covering.probability import wheel_hit_profile
 
 MIN_TICKETS = 65  # hitcover handles 1..64
 MAX_TICKETS = 512
-MAX_POOL = 16
+MAX_EXTENDED_POOL_TICKETS = 480  # keep v=17 caps >= 488 clear for official Cod 45/46 + padded LR
+MAX_POOL = 19
 MOVES = 12000
+MAX_SUBSET_WORK = 180_000_000
 TARGETS = (3, 4, 5)
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=16)
 def _subsets(v: int, draw_n: int, max_num: int):
     """Pool subsets a draw can hit (sizes 1..draw_n), with exact draw counts."""
     masks = np.arange(1, 1 << v, dtype=np.uint32)
@@ -77,7 +79,12 @@ def _climb(
     pairs: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
     rng = random.Random(f"budget-climb|{v}|{pick}|{draw_n}|{max_num}|{guarantee}|{len(selected)}")
     accepted = 0
-    for _ in range(moves):
+    effective_moves = (
+        min(moves, max(4000, MAX_SUBSET_WORK // max(1, len(masks))))
+        if v > 16 and moves == MOVES
+        else moves
+    )
+    for _ in range(effective_moves):
         # Aim at a guarantee subset no ticket meets yet: a ticket that meets it
         # in all but one place takes the missing number.
         uncovered = -1
@@ -179,8 +186,9 @@ def improve_budget_hits(
     tickets = [sorted(int(n) for n in t) for t in wheel]
     pick = len(tickets[0]) if tickets else 0
     distinct = {tuple(t) for t in tickets}
+    max_cap = MAX_TICKETS if v <= 16 else MAX_EXTENDED_POOL_TICKETS
     if not (
-        MIN_TICKETS <= len(tickets) <= MAX_TICKETS
+        MIN_TICKETS <= len(tickets) <= max_cap
         and pick <= v <= MAX_POOL
         and len(set(pool)) == v
         and len(distinct) == len(tickets)

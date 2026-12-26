@@ -25,7 +25,7 @@ from loto_enterprise.core.score_validation import SCORE_VARIANCE_EPSILON
 
 logger = logging.getLogger(__name__)
 
-DYNAMIC_VERSION = "dynamic-lr-v6-ticket-4plus"
+DYNAMIC_VERSION = "dynamic-lr-v7-ticket-4plus-tie5"
 TICKET_HIT_TARGET = 4
 WARMUP_DRAWS = 250
 WINDOW_DAYS = 104
@@ -78,10 +78,15 @@ def _score_rows(candidates, history, bounds, universe, reported):
 def _winner(totals, days, thresholds):
     if days < MIN_DAYS:
         return 0, "insufficient_history"
-    # A draw counts once when at least one official variant has four hits.
-    counts = totals[:, thresholds.index(TICKET_HIT_TARGET)]
-    best = int(np.argmax(counts[:-1]))  # First declared method wins an exact tie.
-    if counts[best] <= counts[-1]:
+    # A draw counts once when at least one official variant has four hits;
+    # exact 4+ ties on the causal window break by higher-tier hits (5+, 6+),
+    # then declaration order.
+    idx = thresholds.index(TICKET_HIT_TARGET)
+    best = max(
+        range(len(totals) - 1),
+        key=lambda i: (*tuple(int(totals[i, k]) for k in range(idx, len(thresholds))), -i),
+    )
+    if totals[best, idx] <= totals[-1, idx]:
         return 0, "no_gain_over_random"
     return best, "winner"
 

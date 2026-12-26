@@ -132,7 +132,7 @@ def wheel_maxcover(pool, pick, guarantee, max_variants=0, scores=None):
         pool, pick, guarantee, max_variants, scores
     )
     if not (
-        pick <= len(pool) <= 16
+        pick <= len(pool) <= 19
         and len(set(pool)) == len(pool)
         and 1 <= guarantee < pick <= 6
         and 1 <= max_variants <= 64
@@ -185,7 +185,7 @@ def wheel_hitcover(pool, pick, guarantee, max_variants=0, scores=None):
         pool, pick, guarantee, max_variants, scores
     )
     if not (
-        pick <= len(pool) <= 16
+        pick <= len(pool) <= 19
         and len(set(pool)) == len(pool)
         and 1 <= guarantee < pick <= 6
         and 1 <= max_variants <= 64
@@ -202,7 +202,7 @@ def wheel_hitcover(pool, pick, guarantee, max_variants=0, scores=None):
         for target in dict.fromkeys((guarantee, 3, 4))
         if 1 <= target < pick
     ]
-    if pick >= 5:
+    if pick >= 5 and len(pool) <= 16:
         candidates.extend(
             balanced_cover_positions(len(pool), pick, len(base), seed)
             for seed in range(3)

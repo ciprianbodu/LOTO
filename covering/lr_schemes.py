@@ -615,12 +615,12 @@ def improve_with_lr_scheme(
     return (best if audit["applied"] else wheel), audit
 
 
-MAX_PADDED_LR_EXTRA = 64
+MAX_PADDED_LR_EXTRA = 128
 
 
 def padded_lr_candidates(v: int, pick: int, size: int) -> list[LRScheme]:
     """Official LR schemes slightly smaller than `size`, eligible for greedy completion."""
-    if int(v) > MAX_POOL or int(size) <= 1 or (int(v) == 16 and int(pick) == 6):
+    if int(v) > MAX_POOL or int(size) <= 1:
         return []
     return [
         s
@@ -638,7 +638,7 @@ def padded_lr_signature(v: int, pick: int, size: int) -> str | None:
         return None
     import hashlib
 
-    text = "plr1|" + "|".join(
+    text = "plr2|" + "|".join(
         f"{s.game}:{s.code}:" + ";".join(" ".join(map(str, r)) for r in s.variants)
         for s in found
     )
@@ -654,7 +654,7 @@ def _pad_lr_positions(
     sub_target: int,
     draw_n: int,
 ) -> tuple[tuple[int, ...], ...]:
-    """Deterministically complete positional LR rows up to `target_size` via bitmask greedy."""
+    """Deterministically complete positional LR rows up to `target_size` via multi-threshold bitmask greedy."""
     from itertools import combinations
 
     have = {tuple(sorted(r)) for r in rows}
@@ -664,59 +664,79 @@ def _pad_lr_positions(
     all_blocks = [tuple(b) for b in combinations(range(1, v + 1), pick) if tuple(b) not in have]
     if not all_blocks:
         return tuple(out)
-    if sub_target < pick:
-        targets = {s: 1 << i for i, s in enumerate(combinations(range(1, v + 1), sub_target))}
-        ceiling = len(tuple(combinations(range(pick), sub_target)))
-        covered = 0
+
+    def build_masks(sub: int):
+        if sub < pick:
+            targets = {s: 1 << i for i, s in enumerate(combinations(range(1, v + 1), sub))}
+            cov = 0
+            for b in out:
+                for s in combinations(b, sub):
+                    cov |= targets[s]
+            ms = [sum(targets[s] for s in combinations(b, sub)) for b in all_blocks]
+            return cov, ms, comb(pick, sub)
+        if sub == pick < draw_n <= v:
+            supers = list(combinations(range(1, v + 1), draw_n))
+            cov = 0
+            by_block: dict[tuple[int, ...], int] = {}
+            for i, sup in enumerate(supers):
+                bit = 1 << i
+                is_cov = False
+                for sub_block in combinations(sup, pick):
+                    if sub_block in have:
+                        is_cov = True
+                    else:
+                        by_block[sub_block] = by_block.get(sub_block, 0) | bit
+                if is_cov:
+                    cov |= bit
+            return cov, [by_block.get(b, 0) for b in all_blocks], v - pick
+        sub_fallback = max(1, pick - 1)
+        targets = {s: 1 << i for i, s in enumerate(combinations(range(1, v + 1), sub_fallback))}
+        cov = 0
         for b in out:
-            for s in combinations(b, sub_target):
-                covered |= targets[s]
-        masks = [sum(targets[s] for s in combinations(b, sub_target)) for b in all_blocks]
-    elif sub_target == pick < draw_n <= v:
-        supers = list(combinations(range(1, v + 1), draw_n))
-        covered = 0
-        by_block: dict[tuple[int, ...], int] = {}
-        for i, sup in enumerate(supers):
-            bit = 1 << i
-            is_cov = False
-            for sub_block in combinations(sup, pick):
-                if sub_block in have:
-                    is_cov = True
-                else:
-                    by_block[sub_block] = by_block.get(sub_block, 0) | bit
-            if is_cov:
-                covered |= bit
-        ceiling = v - pick
-        masks = [by_block.get(b, 0) for b in all_blocks]
+            for s in combinations(b, sub_fallback):
+                cov |= targets[s]
+        ms = [sum(targets[s] for s in combinations(b, sub_fallback)) for b in all_blocks]
+        return cov, ms, comb(pick, sub_fallback)
+
+    cov1, masks1, ceiling1 = build_masks(sub_target)
+    sec_target = (
+        sub_target + 1
+        if (sub_target + 1 < pick or (sub_target + 1 == pick < draw_n <= v))
+        else max(3, sub_target - 1)
+    )
+    use_sec = sec_target != sub_target and comb(v, min(sec_target, draw_n)) <= 50_000
+    if use_sec:
+        cov2, masks2, ceiling2 = build_masks(sec_target)
     else:
-        sub = max(1, pick - 1)
-        targets = {s: 1 << i for i, s in enumerate(combinations(range(1, v + 1), sub))}
-        ceiling = len(tuple(combinations(range(pick), sub)))
-        covered = 0
-        for b in out:
-            for s in combinations(b, sub):
-                covered |= targets[s]
-        masks = [sum(targets[s] for s in combinations(b, sub)) for b in all_blocks]
+        cov2, masks2, ceiling2 = 0, None, 0
 
     used = [False] * len(all_blocks)
     while len(out) < target_size:
         best_idx = -1
-        best_gain = -1
-        inv_cov = ~covered
-        for idx, m in enumerate(masks):
+        best_g1 = -1
+        best_g2 = -1
+        inv1 = ~cov1
+        inv2 = ~cov2
+        for idx, m1 in enumerate(masks1):
             if used[idx]:
                 continue
-            gain = (m & inv_cov).bit_count()
-            if gain > best_gain:
-                best_gain = gain
+            g1 = (m1 & inv1).bit_count()
+            if g1 < best_g1:
+                continue
+            g2 = (masks2[idx] & inv2).bit_count() if masks2 is not None else 0
+            if g1 > best_g1 or (g1 == best_g1 and g2 > best_g2):
+                best_g1 = g1
+                best_g2 = g2
                 best_idx = idx
-                if gain == ceiling:
+                if g1 == ceiling1 and (masks2 is None or g2 == ceiling2):
                     break
         if best_idx < 0:
             break
         used[best_idx] = True
         out.append(all_blocks[best_idx])
-        covered |= masks[best_idx]
+        cov1 |= masks1[best_idx]
+        if masks2 is not None:
+            cov2 |= masks2[best_idx]
     return tuple(out)
 
 

@@ -70,7 +70,7 @@ def _greedy_padded_positions(
     """Deterministically pad positional blocks up to budget by maximizing uncovered subsets."""
     have = {tuple(sorted(b)) for b in base}
     out = [tuple(sorted(b)) for b in base]
-    if len(out) >= budget or v > 16:
+    if len(out) >= budget or v > MAX_POOL:
         return tuple(out[:budget])
     all_blocks = [tuple(b) for b in combinations(range(1, v + 1), pick) if tuple(b) not in have]
     if not all_blocks:
@@ -182,7 +182,7 @@ def improve_with_lower_guarantees(ordered_pool, wheel, guarantee: int, draw_n: i
         if (
             lower >= 3
             and len(positions) < len(tickets)
-            and v <= 16
+            and v <= MAX_POOL
             and not lr_candidates(v, pick, len(tickets))
         ):
             greedy_pos = _greedy_padded_positions(

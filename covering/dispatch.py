@@ -376,7 +376,7 @@ def _generate_wheel(
         and max_num
         and int(max_variants or 0) >= MIN_TICKETS
         and cov < 100.0
-        and len(set(pool)) == len(pool) <= 16
+        and len(set(pool)) == len(pool) <= _LR_MAX_POOL
     ):
         draws = int(pick) if draw_n is None else int(draw_n)
         start = _canonical_budget_start(
@@ -406,7 +406,7 @@ def _generate_wheel(
         and max_num
         and 1 <= int(max_variants or 0) <= ANNEAL_MAX_TICKETS
         and cov < 100.0
-        and len(set(pool)) == len(pool) <= 16
+        and len(set(pool)) == len(pool) <= _LR_MAX_POOL
     ):
         draws = int(pick) if draw_n is None else int(draw_n)
         improved, audit = improve_ticket_chances(

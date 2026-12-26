@@ -34,7 +34,7 @@ import numpy as np
 from covering.budget_climb import _subsets
 from covering.probability import wheel_hit_probabilities, wheel_hit_profile
 
-MAX_POOL = 16
+MAX_POOL = 19
 MAX_TICKETS = 64
 MIN_THRESHOLD = 3
 MOVES = 20000

@@ -497,7 +497,7 @@ def _wheel_sig(
                     for t in range(pick - 1, 2, -1)
                 ]
                 if (
-                    int(pool_size) <= 16
+                    int(pool_size) <= 19
                     and cap > 0
                     and any(
                         (sz := complete_design_size(int(pool_size), pick, t)) is not None and sz < cap
@@ -506,7 +506,7 @@ def _wheel_sig(
                 ):
                     candidates.append("gp-greedy-pad1")
                 if (
-                    int(pool_size) <= 16
+                    int(pool_size) <= 19
                     and cap > 0
                     and (sz3 := complete_design_size(int(pool_size), pick, 3)) is not None
                     and sz3 < cap
@@ -521,6 +521,8 @@ def _wheel_sig(
             lower += f"|lr{scheme}" if scheme else ""
             padded_lr = padded_lr_signature(int(pool_size), pick, cap) if cap > 0 and not scheme else None
             lower += f"|plr{padded_lr}" if padded_lr else ""
+            if 17 <= int(pool_size) <= 19 and (0 < cap <= 480 or g >= pick):
+                lower += "|ep19"
             from covering.final_profile import final_profile_applies
 
             draw_n, max_num = _WF_DRAW_UNIVERSE.get(game_type, (pick, 0))
