@@ -128,6 +128,131 @@ def _polish_from(
     return tuple(current), gained
 
 
+def _deterministic_sweep(
+    v: int,
+    pick: int,
+    draw_n: int,
+    max_num: int,
+    guarantee: int,
+    thresholds: list[int],
+    order: list[int],
+    masks: np.ndarray,
+    sizes: np.ndarray,
+    weights: np.ndarray,
+    member: np.ndarray,
+    seed_masks: tuple[int, ...],
+    max_passes: int = 3,
+) -> tuple[tuple[int, ...], int]:
+    """Deterministic steep-ascent 1-ball neighborhood sweep using exact integer draw weights."""
+    n_tickets = len(seed_masks)
+    if n_tickets <= 1:
+        return seed_masks, 0
+    top = min(pick, draw_n)
+    masks_u32 = masks.astype(np.uint32)
+    selected = list(seed_masks)
+    inter = np.stack([np.bitwise_count(masks_u32 & np.uint32(m)) for m in selected]).astype(np.int8)
+    cnt = np.zeros((top + 1, len(masks_u32)), dtype=np.int32)
+    for t in range(1, top + 1):
+        cnt[t] = (inter >= t).sum(axis=0)
+    occupied = [sum((m >> p) & 1 for m in selected) for p in range(v)]
+    present = set(selected)
+    idx_by_pos = [np.flatnonzero(member[p]) for p in range(v)]
+    gained = 0
+
+    for _pas in range(max_passes):
+        improved_pass = False
+        for i in range(n_tickets):
+            mask = selected[i]
+            xs = [p for p in range(v) if ((mask >> p) & 1) and occupied[p] > 1]
+            if not xs:
+                continue
+            ys = [p for p in range(v) if not ((mask >> p) & 1)]
+            if not ys:
+                continue
+
+            crit_x = {}
+            crit_g_x = {}
+            for x in xs:
+                ix = idx_by_pos[x]
+                ii = inter[i, ix]
+                crit_x[x] = {t: ix[(ii == t) & (cnt[t, ix] == 1)] for t in thresholds}
+                if guarantee <= top:
+                    crit_g_x[x] = ix[
+                        (ii == guarantee) & (cnt[guarantee, ix] == 1) & (sizes[ix] == guarantee)
+                    ]
+                else:
+                    crit_g_x[x] = np.empty(0, dtype=np.intp)
+
+            cand_y = {}
+            cand_g_y = {}
+            for y in ys:
+                iy = idx_by_pos[y]
+                ii = inter[i, iy]
+                cand_y[y] = {t: iy[(ii == t - 1) & (cnt[t, iy] == 0)] for t in thresholds}
+                if guarantee <= top:
+                    cand_g_y[y] = iy[
+                        (ii == guarantee - 1) & (cnt[guarantee, iy] == 0) & (sizes[iy] == guarantee)
+                    ]
+                else:
+                    cand_g_y[y] = np.empty(0, dtype=np.intp)
+
+            best_move = None
+            for x in xs:
+                base_m = mask & ~(1 << x)
+                cx = crit_x[x]
+                cgx = crit_g_x[x]
+                mx_row = member[x]
+                for y in ys:
+                    moved = base_m | (1 << y)
+                    if moved in present:
+                        continue
+                    my_row = member[y]
+                    cgy = cand_g_y[y]
+                    dg_cov = int(np.count_nonzero(~mx_row[cgy])) - int(
+                        np.count_nonzero(~my_row[cgx])
+                    )
+                    if dg_cov < 0:
+                        continue
+                    cy = cand_y[y]
+                    deltas = {}
+                    ok = True
+                    for t in thresholds:
+                        g_arr = cy[t]
+                        l_arr = cx[t]
+                        d = int(weights[g_arr[~mx_row[g_arr]]].sum()) - int(
+                            weights[l_arr[~my_row[l_arr]]].sum()
+                        )
+                        if d < 0:
+                            ok = False
+                            break
+                        deltas[t] = d
+                    if not ok:
+                        continue
+                    key = (*tuple(deltas[t] for t in order), dg_cov)
+                    if any(val > 0 for val in key) and (best_move is None or key > best_move[0]):
+                        best_move = (key, x, y, moved)
+            if best_move is not None:
+                _, x, y, moved = best_move
+                lose = np.flatnonzero(member[x] & ~member[y])
+                gain = np.flatnonzero(member[y] & ~member[x])
+                old_lose, old_gain = inter[i, lose], inter[i, gain]
+                for t in range(1, top + 1):
+                    cnt[t, lose[old_lose == t]] -= 1
+                    cnt[t, gain[old_gain == t - 1]] += 1
+                inter[i, lose] -= 1
+                inter[i, gain] += 1
+                occupied[x] -= 1
+                occupied[y] += 1
+                present.discard(mask)
+                present.add(moved)
+                selected[i] = moved
+                gained += 1
+                improved_pass = True
+        if not improved_pass:
+            break
+    return tuple(selected), gained
+
+
 def _search(
     v: int,
     pick: int,
@@ -137,8 +262,8 @@ def _search(
     start: tuple[int, ...],
 ) -> tuple[tuple[int, ...], int, int]:
     """(bilete găsite ca măști pe poziții, mutări acceptate, mutări încercate)."""
-    masks, sizes, weights, _member = _subsets(v, draw_n, max_num)
-    masks = masks.astype(np.int64)
+    raw_masks, sizes, weights, member = _subsets(v, draw_n, max_num)
+    masks = raw_masks.astype(np.int64)
     prob = weights.astype(np.float64) / comb(max_num, draw_n)
     top = min(pick, draw_n)
     thresholds = list(range(MIN_THRESHOLD, top + 1))
@@ -254,7 +379,21 @@ def _search(
             rng,
             polish_moves,
         )
-        return polished, accepted + gained, moves + polish_moves
+        swept, sweep_gained = _deterministic_sweep(
+            v,
+            pick,
+            draw_n,
+            max_num,
+            guarantee,
+            thresholds,
+            order,
+            raw_masks,
+            sizes,
+            weights,
+            member,
+            polished,
+        )
+        return swept, accepted + gained + sweep_gained, moves + polish_moves
     return best_masks, accepted, moves
 
 
@@ -267,8 +406,8 @@ def _polish_cached(
     guarantee: int,
     start: tuple[int, ...],
 ) -> tuple[tuple[int, ...], int, int]:
-    masks, sizes, weights, _member = _subsets(v, draw_n, max_num)
-    masks = masks.astype(np.int64)
+    raw_masks, sizes, weights, member = _subsets(v, draw_n, max_num)
+    masks = raw_masks.astype(np.int64)
     prob = weights.astype(np.float64) / comb(max_num, draw_n)
     top = min(pick, draw_n)
     thresholds = list(range(MIN_THRESHOLD, top + 1))
@@ -299,7 +438,21 @@ def _polish_cached(
         rng,
         polish_moves,
     )
-    return polished, gained, polish_moves
+    swept, sweep_gained = _deterministic_sweep(
+        v,
+        pick,
+        draw_n,
+        max_num,
+        guarantee,
+        thresholds,
+        order,
+        raw_masks,
+        sizes,
+        weights,
+        member,
+        polished,
+    )
+    return swept, gained + sweep_gained, polish_moves
 
 
 @lru_cache(maxsize=64)

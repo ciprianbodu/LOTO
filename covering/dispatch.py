@@ -223,13 +223,13 @@ def generate_wheel(
         if audit["applied"]:
             wheel = _order_by_scores(improved, scores) if scores else improved
             cov = _coverage_pct(wheel, pool, guarantee)
-        from covering.lr_schemes import padded_lr_signature
+        from covering.lr_schemes import has_padded_lr_geometry
 
         if (
             max_num
             and int(guarantee) < int(pick)
             and cov < 100.0
-            and not padded_lr_signature(len(ordered), int(pick), len(wheel))
+            and not has_padded_lr_geometry(len(ordered), int(pick), len(wheel))
         ):
             if len(wheel) <= ANNEAL_MAX_TICKETS:
                 polished, p_audit = polish_ticket_chances(

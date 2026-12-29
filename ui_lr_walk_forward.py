@@ -17,6 +17,7 @@ from lr_walk_forward_run import cancel_lr_walk_forward, lr_walk_forward_progress
 from ui_lr_portfolio import lr_layout_label
 from ui_lr_rebench import lr_selection_flags, lr_selection_note
 from ui_shared import report_restricted_range
+from ui_wfv_balance import balance_panel
 
 logger = logging.getLogger(__name__)
 
@@ -413,7 +414,7 @@ def _pct(hits, total):
     return f"{100 * hits / total:.2f}%".replace(".", ",") if total else "—"
 
 
-def simple_history_section(record):
+def simple_history_section(record, *, entry=None):
     """Plain-language walk-forward history of the recommended simple variants."""
     from loto_enterprise.core.lr_simple_auto import simple_label
 
@@ -424,16 +425,16 @@ def simple_history_section(record):
         return
     lot = require_lottery(record["game"], "RO")
     variants = sum(map(len, record["tickets"]))
-    with ui.column().classes("w-full min-w-0 gap-1"):
-        ui.label(f"{lot.name} · biletul recomandat · {variants} variante simple").classes(
-            "text-subtitle1 text-weight-bold")
+    balance_panel(record["game"], summary, record=record, entry=entry)
+    with ui.expansion(f"Potriviri și metodă · {lot.name} · {variants} variante simple",
+                      icon="insights").classes("w-full min-w-0"):
         if selected := evidence.get("selected"):
             try:
                 ui.label(f"Metodă · {simple_label(selected)}").classes("text-caption")
             except (KeyError, ValueError, TypeError):
                 pass
         ui.label(
-            f"Cum se citește: pentru fiecare dintre cele {total} extrageri din perioada "
+            f"Pentru fiecare dintre cele {total} extrageri din perioada "
             f"{_date(summary.get('first_date'))} – {_date(summary.get('last_date'))}, aplicația a construit "
             f"cele {variants} variante cu aceeași regulă ca azi, folosind numai extragerile de dinainte. "
             "Apoi a numărat câte numere extrase au fost pe cea mai bună variantă."
@@ -458,8 +459,8 @@ def simple_history_section(record):
                  "și nu garantează premii la extragerile viitoare.").classes("text-caption")
         history = evidence.get("draw_history")
         if not history:
-            ui.label("Lista pe extrageri apare după următoarea generare a biletelor (butonul verde).").classes(
-                "text-caption text-warning")
+            ui.label("Apasă „Calculează premiile” pentru a reconstitui biletele pe fiecare extragere.").classes(
+                "text-caption")
             return
         with ui.expansion(f"Extrageri verificate · {len(history)}", icon="list").classes("w-full min-w-0"):
             counts = {k: sum(r["best"] >= k for r in history) for k in (3, 4)}
@@ -541,6 +542,8 @@ def _game_result(entry, *, comparison=None):
             )
         lot = require_lottery(entry["game"], "RO")
         summary = result["summary"]
+        if result.get("draws") and refinement_complete(result):
+            balance_panel(entry["game"], summary, draws=result["draws"])
         if result.get("requested_restricted") is None:
             base_label = "Baza inițială" if result.get("replay_policy") == "daily" else "Baza folosită în test"
             ui.label(f"{base_label} · {_range_text(result['restricted'], bounds)}").classes("text-body2")
@@ -638,7 +641,7 @@ def lr_walk_forward_panel(scope_text, start=None, *, depth_control=None, on_repl
                           initial_replay_policy="fixed", fixed_share_active=None, latest_recommendations=None):
     """Display validation started by the LR recommendation workflow."""
     with ui.card().classes("w-full min-w-0 gap-2").props('id="lr-walk-forward" tabindex="-1"') as panel:
-        ui.label("Validare walk-forward pentru selecția LR").classes("text-h6 text-weight-bold")
+        ui.label("Validare walk-forward · rezultate și premii").classes("text-h6 text-weight-bold")
         scope = ui.label(scope_text()).classes("text-body2")
         with ui.row().classes("w-full items-center gap-2"):
             if depth_control is not None:
@@ -653,7 +656,7 @@ def lr_walk_forward_panel(scope_text, start=None, *, depth_control=None, on_repl
                     fixed_share_note = ui.label("Protocol de validare · selecție zilnică prin Fixed Share").classes("text-body2")
             cancel = ui.button("Anulează validarea", on_click=cancel_lr_walk_forward).props("outline no-caps")
         status = ui.label().classes("text-body2").props('role="status" aria-live="polite"')
-        simple_box = ui.column().classes("w-full min-w-0 gap-2")
+        recommended_box = ui.column().classes("w-full min-w-0 gap-2")
         results = ui.column().classes("w-full min-w-0 gap-2")
     seen = None
     showed_latest = False
@@ -672,21 +675,11 @@ def lr_walk_forward_panel(scope_text, start=None, *, depth_control=None, on_repl
             return
         records = recommended()
         signature = tuple((r.get("game"), r.get("captured_at"), r.get("id")) for r in records)
-        if signature != shown_recommendations:
+        changed = signature != shown_recommendations
+        if changed:
             shown_recommendations = signature
             # The LR results below depend on which ticket type was recommended.
             seen, showed_latest = None, False
-            simple_box.clear()
-            simple = [r for r in records if _is_simple(r)]
-            if simple:
-                with simple_box:
-                    ui.label("Istoric walk-forward · biletele recomandate").classes("text-subtitle1 text-weight-bold")
-                    for record in simple:
-                        try:
-                            simple_history_section(record)
-                        except (KeyError, TypeError, ValueError) as exc:
-                            logger.warning("Istoric variante simple incomplet: %s", exc)
-                            ui.label("Istoricul variantelor simple nu poate fi afișat.").classes("text-warning")
         scope.set_text(scope_text())
         if fixed_share_note is not None:
             daily_required = bool(fixed_share_active())
@@ -695,6 +688,22 @@ def lr_walk_forward_panel(scope_text, start=None, *, depth_control=None, on_repl
         snapshot = lr_walk_forward_snapshot(
             since=seen, include_active_entries=False, include_previous=not showed_latest,
         )
+        if changed:
+            recommended_box.clear()
+            report = snapshot[2] if snapshot else None
+            entries = {e["game"]: e for e in (report or {}).get("entries", [])}
+            with recommended_box:
+                for record in records:
+                    try:
+                        game = record["game"]
+                        if _is_simple(record):
+                            simple_history_section(record)
+                        else:
+                            balance_panel(game, record["walk_forward"]["summary"], record=record,
+                                          entry=entries.get(game))
+                    except (KeyError, TypeError, ValueError) as exc:
+                        logger.warning("Istoric recomandare incomplet: %s", exc)
+                        ui.label("Istoricul acestei recomandări nu poate fi afișat.").classes("text-warning")
         if snapshot is None:
             return
         seen, active, latest, notice = snapshot
@@ -712,20 +721,19 @@ def lr_walk_forward_panel(scope_text, start=None, *, depth_control=None, on_repl
             results.clear()
             with results:
                 finished = datetime.fromisoformat(latest["finished_at"]).strftime("%d.%m.%Y, %H:%M")
-                simple_games = {r["game"] for r in records if _is_simple(r)}
-                title = ("Reper Auto · validarea schemei reduse" if simple_games
+                recommended_games = {r["game"] for r in records}
+                title = ("Raport separat · validarea schemei reduse" if recommended_games
                          else "Ultima validare walk-forward")
                 ui.label(f"{title} · {finished}").classes("text-subtitle1 text-weight-bold")
                 for entry in latest["entries"]:
                     try:
                         comparison = latest.get("layout_comparisons", {}).get(entry["game"])
-                        if entry["game"] in simple_games:
+                        if entry["game"] in recommended_games:
                             label = lr_layout_label(entry["settings"], entry.get("result") or {})
-                            with ui.expansion(f"{entry['name']} · {label} · nu este biletul recomandat",
+                            with ui.expansion(f"{entry['name']} · {label} · detaliile validării LR",
                                               icon="compare_arrows").classes("w-full min-w-0"):
-                                ui.label("Auto a comparat variantele simple cu această schemă redusă și a ales "
-                                         "variantele simple. Detaliile de mai jos privesc numai schema redusă "
-                                         "folosită ca reper.").classes("text-body2")
+                                ui.label("Raportul de mai jos privește schema și perioada indicate aici. "
+                                         "Pentru biletul recomandat, folosește bilanțul de deasupra.").classes("text-body2")
                                 _game_result(entry, comparison=comparison)
                         else:
                             _game_result(entry, comparison=comparison)

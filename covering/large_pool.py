@@ -386,7 +386,19 @@ def _refine_higher_targets_exact(v, pick, guarantee, cap, tickets):
         for p in t:
             pos[p] = pos.get(p, 0) + 1
     if not uncovered_g1:
-        return tuple(sel)
+        base_out = tuple(sel)
+        cand_out = _refine_one_ball_exact(v, pick, guarantee, base_out)
+        if cand_out != base_out:
+            limit = max(MAX_CERTIFIED_DRAW, g1)
+            if _dominates_bounded_profile(
+                v,
+                pick,
+                guarantee,
+                _bounded_hit_profile(v, base_out, limit),
+                _bounded_hit_profile(v, cand_out, limit),
+            ):
+                return cand_out
+        return base_out
     universe = range(v)
     evals = 0
 
@@ -465,6 +477,169 @@ def _refine_higher_targets_exact(v, pick, guarantee, cap, tickets):
                     best = (d, tj, candidate_groups)
             if best is not None:
                 apply(i, best[1], best[2])
+                improved = True
+        if not improved:
+            break
+    base_out = tuple(sel)
+    cand_out = _refine_one_ball_exact(v, pick, guarantee, base_out)
+    if cand_out != base_out:
+        limit = max(MAX_CERTIFIED_DRAW, g1)
+        if _dominates_bounded_profile(
+            v,
+            pick,
+            guarantee,
+            _bounded_hit_profile(v, base_out, limit),
+            _bounded_hit_profile(v, cand_out, limit),
+        ):
+            return cand_out
+    return base_out
+
+
+def _refine_one_ball_exact(v, pick, guarantee, tickets, max_passes: int = 3):
+    """Deterministic 1-ball neighborhood polish preserving bounded draw-layer counts."""
+    g = int(guarantee)
+    g1 = g + 1
+    if g1 > pick or len(tickets) <= 1 or math.comb(v, g1) > 60_000:
+        return tuple(tickets)
+    g2 = min(pick, g + 2)
+    use_g2 = g2 > g1 and math.comb(v, g2) <= 200_000
+    track_sup6 = pick == 5 and v <= MAX_CERTIFIED_LARGE_POOL
+    track_sup5_of_4 = pick == 5 and g == 3 and v <= MAX_CERTIFIED_LARGE_POOL
+    sel = [tuple(t) for t in tickets]
+    sel_set = set(sel)
+    cnt_g: dict = {}
+    cnt_g1: dict = {}
+    cnt_g2: dict = {}
+    cnt_sup6: dict = {}
+    cnt_sup5_4: dict = {}
+    pos: dict = {}
+
+    def sup5_4_for(groups_4):
+        if not track_sup5_of_4:
+            return frozenset()
+        out = set()
+        for c4 in groups_4:
+            for z in range(v):
+                if z not in c4:
+                    out.add(tuple(sorted((*c4, z))))
+        return frozenset(out)
+
+    def groups(ticket):
+        gg = frozenset(itertools.combinations(ticket, g))
+        gg1 = frozenset(itertools.combinations(ticket, g1))
+        gg2 = frozenset(itertools.combinations(ticket, g2)) if use_g2 else frozenset()
+        gs6 = (
+            frozenset(tuple(sorted((*ticket, z))) for z in range(v) if z not in ticket)
+            if track_sup6
+            else frozenset()
+        )
+        gs54 = sup5_4_for(gg1)
+        return (gg, gg1, gg2, gs6, gs54)
+
+    selected_groups = [groups(t) for t in sel]
+    for t, (gg, gg1, gg2, gs6, gs54) in zip(sel, selected_groups):
+        for c in gg:
+            cnt_g[c] = cnt_g.get(c, 0) + 1
+        for c in gg1:
+            cnt_g1[c] = cnt_g1.get(c, 0) + 1
+        for c in gg2:
+            cnt_g2[c] = cnt_g2.get(c, 0) + 1
+        for c in gs6:
+            cnt_sup6[c] = cnt_sup6.get(c, 0) + 1
+        for c in gs54:
+            cnt_sup5_4[c] = cnt_sup5_4.get(c, 0) + 1
+        for p in t:
+            pos[p] = pos.get(p, 0) + 1
+
+    full_g = math.comb(v, g)
+    evals = 0
+    for _pas in range(max_passes):
+        improved = False
+        is_complete_g = len(cnt_g) == full_g
+        for i, ti in enumerate(sel):
+            old_g, old_g1, old_g2, old_s6, old_s54 = selected_groups[i]
+            uniq_g = frozenset(c for c in old_g if cnt_g[c] == 1)
+            if is_complete_g:
+                if len(uniq_g) == math.comb(pick, g):
+                    continue
+                req = set().union(*uniq_g) if uniq_g else set()
+                if len(req) >= pick:
+                    continue
+                removable = [x for x in ti if x not in req and pos[x] > 1]
+            else:
+                removable = [x for x in ti if pos[x] > 1]
+            if not removable:
+                continue
+            uniq_g1 = frozenset(c for c in old_g1 if cnt_g1[c] == 1)
+            uniq_g2 = frozenset(c for c in old_g2 if cnt_g2[c] == 1) if use_g2 else frozenset()
+            uniq_s6 = frozenset(c for c in old_s6 if cnt_sup6[c] == 1) if track_sup6 else frozenset()
+            uniq_s54 = (
+                frozenset(c for c in old_s54 if cnt_sup5_4[c] == 1)
+                if track_sup5_of_4
+                else frozenset()
+            )
+            outside = [y for y in range(v) if y not in ti]
+            best = None
+            for x in removable:
+                base = tuple(p for p in ti if p != x)
+                for y in outside:
+                    evals += 1
+                    if evals > 60_000:
+                        return tuple(sel)
+                    tj = tuple(sorted((*base, y)))
+                    if tj in sel_set:
+                        continue
+                    new_g = frozenset(itertools.combinations(tj, g))
+                    dg = _replacement_gain(cnt_g, uniq_g, new_g)
+                    if dg < 0:
+                        continue
+                    new_g1 = frozenset(itertools.combinations(tj, g1))
+                    dg1 = _replacement_gain(cnt_g1, uniq_g1, new_g1)
+                    if dg1 < 0:
+                        continue
+                    new_g2 = frozenset(itertools.combinations(tj, g2)) if use_g2 else frozenset()
+                    dg2 = _replacement_gain(cnt_g2, uniq_g2, new_g2) if use_g2 else 0
+                    if dg2 < 0:
+                        continue
+                    new_s6 = (
+                        frozenset(tuple(sorted((*tj, z))) for z in range(v) if z not in tj)
+                        if track_sup6
+                        else frozenset()
+                    )
+                    ds6 = _replacement_gain(cnt_sup6, uniq_s6, new_s6) if track_sup6 else 0
+                    if ds6 < 0:
+                        continue
+                    new_s54 = sup5_4_for(new_g1)
+                    ds54 = _replacement_gain(cnt_sup5_4, uniq_s54, new_s54) if track_sup5_of_4 else 0
+                    if ds54 < 0:
+                        continue
+                    key = (dg, dg1, dg2, ds6, ds54)
+                    if key > (0, 0, 0, 0, 0) and (best is None or key > best[0]):
+                        best = (key, tj, (new_g, new_g1, new_g2, new_s6, new_s54))
+            if best is not None:
+                _, tj, cand_groups = best
+                new_g, new_g1, new_g2, new_s6, new_s54 = cand_groups
+                sel_set.discard(ti)
+                sel_set.add(tj)
+                for old_set, new_set, store in (
+                    (old_g, new_g, cnt_g),
+                    (old_g1, new_g1, cnt_g1),
+                    (old_g2, new_g2, cnt_g2),
+                    (old_s6, new_s6, cnt_sup6),
+                    (old_s54, new_s54, cnt_sup5_4),
+                ):
+                    for c in old_set - new_set:
+                        store[c] -= 1
+                        if store[c] == 0:
+                            del store[c]
+                    for c in new_set - old_set:
+                        store[c] = store.get(c, 0) + 1
+                for p in ti:
+                    pos[p] -= 1
+                for p in tj:
+                    pos[p] = pos.get(p, 0) + 1
+                sel[i] = tj
+                selected_groups[i] = cand_groups
                 improved = True
         if not improved:
             break

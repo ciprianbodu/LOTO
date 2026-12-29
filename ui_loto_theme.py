@@ -91,6 +91,44 @@ LOTO_CSS = """
     .lr-result .lr-simple-slip { background: #101c2c; border-color: var(--loto-line); border-radius: 10px; }
     .lr-simple-row .lr-joker { color: #ffd491; text-align: center; font-weight: 650; line-height: 1.25; font-size: .84rem; }
     .lr-result .lr-pool-ball.lr-joker { background: #523c22; color: #ffe2af; border-color: #966c34; }
+    .wf-balance {
+        --wf-panel: #101c2c; --wf-tile: #192b40;
+        background: var(--wf-panel); color: #edf4ff; border: 1px solid #354c65;
+        border-radius: 14px; padding: 18px; font-variant-numeric: tabular-nums; scroll-margin-top: 76px;
+    }
+    .wf-kicker, .wf-highlight { color: #80dfca; font-size: .89rem; font-weight: 600; }
+    .wf-title { font-weight: 650; font-size: 1.28rem; letter-spacing: -.02em; }
+    .wf-status { color: #dfebfb; font-weight: 500; }
+    .wf-muted { color: #b6c7d9; font-size: .86rem; line-height: 1.5; }
+    .wf-metrics { display: grid; width: 100%; gap: 10px; grid-template-columns: repeat(3,minmax(0,1fr)); }
+    .wf-metric { background: var(--wf-tile); padding: 12px 14px; border-radius: 10px; }
+    .wf-value { font-weight: 650; font-size: clamp(1.05rem,2vw,1.52rem); overflow-wrap: anywhere; }
+    .wf-positive { color: #81ebd1; }
+    .wf-negative { color: #ffad9e; }
+    .wf-note { color: #ffce86; }
+    .wf-sort { width: 13.5rem; }
+    .wf-toggle { max-width: 100%; flex-wrap: wrap; }
+    .wf-toggle .q-btn { font-size: .85rem; padding: 6px 12px; }
+    .wf-breakdown .q-table td { font-size: .87rem; }
+    .wf-more { white-space: normal; max-width: 22rem; }
+    .wf-more summary { cursor: pointer; color: #a7d4ff; font-weight: 650; padding: 6px 0; }
+    .wf-more[open] { padding-bottom: 10px; }
+    .wf-more > div { margin-block: 4px; font-size: .82rem; }
+    .loto-main a.wf-jump {
+        padding: 6px 12px; border-radius: 8px; border: 1px solid #43796f;
+        background: #173a3e; color: #9af0d7; text-decoration: none; font-weight: 600;
+    }
+    .loto-main a.wf-jump:hover { background: #205051; }
+    @media (max-width: 760px) {
+        .wf-metrics { grid-template-columns: 1fr; gap: 5px; }
+        .wf-metric { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+                     gap: 4px; padding: 9px 10px; }
+        .wf-balance { padding: 12px; }
+        .wf-sort { width: 100%; }
+        .wf-more { text-align: right; min-width: 0; overflow-wrap: anywhere; }
+        .wf-more[open] { text-align: left; }
+        .wf-breakdown .q-table__bottom { padding-inline: 5px; gap: 4px; }
+    }
     @media (max-width: 1023.98px) {
         .loto-main { padding: 14px; }
         .loto-drawer { max-width: 90vw; }

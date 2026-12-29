@@ -57,7 +57,7 @@ def _placements(codes, scores, width, peak):
     return evaluate
 
 
-def _contest(choices, earlier, base, stop=None):
+def _contest(choices, earlier, base, stop=None, *, donors=None):
     anchor = earlier["selected"]
     peak = np.asarray(base[:stop], dtype=np.uint8)
     race = JointSelection(choices.game, anchor, peak, tuple(earlier["selected_counts"]),
@@ -75,6 +75,8 @@ def _contest(choices, earlier, base, stop=None):
     # Only a donor achieving 5+ on a missed draw can strictly improve 5+.
     # No subsequent draw is used to choose a source or a destination.
     for name, grades in book._row_hits.items():
+        if donors is not None and name not in donors:
+            continue
         cols = np.nonzero((grades[:size, :limit] >= 5) & (peak[:, None] < 5))[1]
         for offset in np.unique(cols // width * width):
             if evaluate is None:
@@ -109,6 +111,53 @@ def _contest(choices, earlier, base, stop=None):
     race.choose(finalists,
                 lambda key: choices.rows(key, stop if stop else -1))
     return race
+
+
+def dynamic_slips(choices, proof, donors):
+    """Test a fixed selector policy on the last quarter, then refit it.
+
+    The prefix and refit may choose different positions. Only the former
+    measures the chronological result. Never break a reduced scheme apart.
+    """
+    chrono = proof.get("chronological", {})
+    if not donors or chrono.get("version") != 3 or chrono["promoted"]:
+        return proof
+    previous = proof["previous_validation"]
+    prefix = previous["calibration"]
+    key = prefix["selected"]
+    before = previous["selected_series"]
+    if key.startswith("LR "):
+        # With a reduced ticket there are no simple slips to exchange.
+        check = validation_result(prefix, before, before)
+        after = list(before)
+    else:
+        def replay(name):
+            return choices._refined(name) if "|" in name else choices.hits(name)
+
+        base = replay(key)
+        if list(base[choices.recent:]) != list(before):
+            raise ValueError("Seria de control diferă de biletul calibrat.")
+        test = _contest(choices, prefix, base, choices.recent, donors=donors)
+        after = replay(test.selected)[choices.recent:].tolist()
+        check = validation_result(test.evidence(), before, after)
+    check.update(previous_series=list(before), selected_series=after)
+    race = _contest(choices, proof, proof["selected_series"], donors=donors)
+    proposed = race.selected
+    selected = race.activate(check)
+    promoted = selected != race.reference
+    details = dict(proposed=proposed, promoted=promoted, validation=check,
+                   donors=sorted(donors), candidates=race.attempted, eligible=race.eligible)
+    result = dict(proof, dynamic_slips=details)
+    if promoted:
+        values = choices._refined(selected)
+        if [int((values >= k).sum()) for k in (4, 5)] != race.evidence()["selected_hits"]:
+            raise ValueError("Schimbul dinamic nu reproduce scorul pe variantele plătite.")
+        result.update(race.evidence(), selected_series=values.tolist(), proposed=proposed,
+                      reference_series=proof["selected_series"])
+        result["chronological"] = dict(chrono, promoted=True, candidate=proposed,
+                                       original_test=proof["validation"], original_candidate=chrono["candidate"],
+                                       gained_five=check["after"][1] > check["before"][1])
+    return result
 
 
 def optimize_slips(choices, proof, validation_trials=None):

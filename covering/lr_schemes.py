@@ -618,6 +618,18 @@ def improve_with_lr_scheme(
 MAX_PADDED_LR_EXTRA = 128
 
 
+def has_padded_lr_geometry(v: int, pick: int, size: int) -> bool:
+    """Whether an official LR scheme sits in the padded-completion range for (v, pick, size)."""
+    if int(v) > MAX_POOL or int(size) <= 1:
+        return False
+    return any(
+        s.n == int(v)
+        and s.size < int(size) <= s.size + MAX_PADDED_LR_EXTRA
+        and _GAMES[s.game][1] == int(pick)
+        for s in lr_schemes()
+    )
+
+
 def padded_lr_candidates(v: int, pick: int, size: int) -> list[LRScheme]:
     """Official LR schemes slightly smaller than `size`, eligible for greedy completion."""
     if int(v) > MAX_POOL or int(size) <= 1:

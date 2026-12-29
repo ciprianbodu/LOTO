@@ -39,6 +39,7 @@ import os
 import shutil
 from collections import Counter
 from dataclasses import MISSING, dataclass, fields, is_dataclass
+from math import comb
 from pathlib import Path
 from typing import Any
 
@@ -399,13 +400,14 @@ def _wheel_sig(
         # Separate it from caches created by direct API calls before UI support.
         from covering.large_pool import certified_refinement_applies
 
-        revision = (
-            "lp3"
-            if certified_refinement_applies(
-                int(pool_size), int(_WF_PICK.get(game_type) or 6), g, cap, condition
-            )
-            else "lp2"
-        )
+        pick = int(_WF_PICK.get(game_type) or 6)
+        revision = "lp2"
+        if certified_refinement_applies(int(pool_size), pick, g, cap, condition):
+            revision = "lp3"
+            # The second search and its alternate start can change the
+            # certified tickets only within _refine_higher_targets_exact's bound.
+            if comb(int(pool_size), g + 1) <= 60_000:
+                geometry += "|higher2|ob1"
         return f"constructive_cover|{geometry}|rt1|{revision}"
     try:
         from wheeling_methods import (
@@ -540,15 +542,28 @@ def _wheel_sig(
             lower += f"|lr{scheme}" if scheme else ""
             padded_lr = padded_lr_signature(int(pool_size), pick, cap) if cap > 0 and not scheme else None
             lower += f"|plr{padded_lr}" if padded_lr else ""
-            if 17 <= int(pool_size) <= 19 and (0 < cap <= 480 or g >= pick):
-                lower += "|ep19"
+            from covering.budget_climb import MAX_EXTENDED_POOL_TICKETS, MAX_TICKETS, MIN_TICKETS
             from covering.final_profile import final_profile_applies
 
+            extended = 17 <= int(pool_size) <= 19
+            if extended and (0 < cap <= MAX_EXTENDED_POOL_TICKETS or g >= pick):
+                lower += "|ep19"
+
             draw_n, max_num = _WF_DRAW_UNIVERSE.get(game_type, (pick, 0))
-            final = "|fp1" if (cap >= 65 or _final_refinement) and final_profile_applies(
+            final = "|fp1" if (cap >= MIN_TICKETS or _final_refinement) and final_profile_applies(
                 pool_size, pick, g, cap, condition, draw_n, max_num, method
             ) else ""
-            if cap >= 65:
+            # The worker, full WFV, prefix reuse and other depths all consume
+            # this same identity. Preserve complete designs and fixed LR codes.
+            # Before the final profile, annealing polishes 6/16 and 17..19;
+            # the multi-target climb is active for extended pools. Other
+            # budgets can change after the final profile or via a lower wheel.
+            if 0 < cap <= (MAX_EXTENDED_POOL_TICKETS if extended else MAX_TICKETS):
+                direct = extended or (cap < MIN_TICKETS and pick == 6 and int(pool_size) == 16)
+                after_profile = _final_refinement and final and not padded_lr
+                if direct or after_profile or g >= pick:
+                    geometry += "|polish1|sw1" if cap < MIN_TICKETS else "|climb2|sw1"
+            if cap >= MIN_TICKETS:
                 # `bd<amprenta>`: designul cu buget precalculat
                 # (`covering_designs/budget/`) când există pentru acest buget.
                 from covering.budget_designs import budget_design_signature

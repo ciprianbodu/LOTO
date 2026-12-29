@@ -79,6 +79,8 @@ class HitPrizeText:
     text: str
     source_url: str = ""
     detail: str = ""
+    # None means the amount cannot be added to a RON total.
+    amount_bani: int | None = None
 
 
 def _official_url(value) -> str:
@@ -221,6 +223,11 @@ class PrizeHistoryLookup:
             return PrizeView("missing_context")
         with self._lock:
             return self._views.get(key, PrizeView())
+
+    @property
+    def loading(self) -> bool:
+        with self._lock:
+            return self._running and not self._closed
 
     @property
     def retry_due(self) -> bool:
@@ -446,7 +453,8 @@ def walk_forward_prize_text(game: str, row: dict, view: PrizeView, *,
             or type(paid) is not int or wins > paid):
         return HitPrizeText("Categorii de premiu neconfirmate")
     if not wins:
-        return HitPrizeText("0,00 lei", detail="Nicio variantă a portofoliului simulat nu a atins o categorie de premiu.")
+        return HitPrizeText("0,00 lei", detail="Nicio variantă a portofoliului simulat nu a atins o categorie de premiu.",
+                            amount_bani=0)
     canonical = _GAMES.get(str(game).strip().casefold())
     request = _walk_forward_request(canonical, row)
     if request is None:
@@ -675,7 +683,8 @@ def _historical_amount_text(result, draw, when, basis):
         suffix = f" (categorii {categories}: report sau valoare nepublicată)" if categories else ""
         return HitPrizeText("indisponibil: " + (result.reason or "premii incomplete") + suffix, source, detail)
     currency = f" {unit_currency}" if result.status == "ready" else " (monedă istorică neconfirmată, fără conversie)"
-    return HitPrizeText(_money_number(result.total_bani) + currency, source, detail)
+    amount = result.total_bani if result.status == "ready" and unit_currency.casefold() in {"lei", "ron"} else None
+    return HitPrizeText(_money_number(result.total_bani) + currency, source, detail, amount)
 
 
 class PoolPrizeBinding:

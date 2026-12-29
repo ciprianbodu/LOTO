@@ -8,6 +8,7 @@ one pool per method, and count as distinct outcomes on that main-number pool.
 from __future__ import annotations
 
 import logging
+import hashlib
 from collections import deque
 from functools import lru_cache, partial
 
@@ -20,12 +21,14 @@ from loto_enterprise.benchmark.methods import (
     score_frequency,
 )
 from loto_enterprise.core.dynamic_pools import ranked_pools
+from loto_enterprise.core.dynamic_calibration import POLICY, POLICY_VERSION
 from loto_enterprise.core.lotteries import ro_lottery_for_geometry
 from loto_enterprise.core.score_validation import SCORE_VARIANCE_EPSILON
 
 logger = logging.getLogger(__name__)
 
-DYNAMIC_VERSION = "dynamic-lr-v8-ticket-4plus-tie5-sparse-pool4"
+DYNAMIC_VERSION = ("dynamic-lr-v10-" + POLICY_VERSION + "-"
+                   + hashlib.sha256(repr(POLICY).encode()).hexdigest()[:16])
 TICKET_HIT_TARGET = 4
 SPARSE_TIE_MAX_HITS = 2
 WARMUP_DRAWS = 250
@@ -76,28 +79,61 @@ def _score_rows(candidates, history, bounds, universe, reported):
     return _method_rows(history, bounds, universe, reported, candidates, call_method)
 
 
-def _winner(totals, days, thresholds, pool_4plus=None):
+def best_paid_method(totals, thresholds, floor, pool_4plus=None):
+    """Rank complete paid histories at or above an explicit 4+ reference.
+
+    The caller supplies only selectable rows. The order of rows resolves a
+    final tie consistently in single-origin and batched forecasts.
+    """
+    idx = thresholds.index(TICKET_HIT_TARGET)
+    higher = tuple(thresholds.index(k) for k in (5, 6) if k in thresholds)
+    eligible = [i for i in range(len(totals)) if totals[i, idx] >= floor]
+    if not eligible:
+        return None
+    sparse = (pool_4plus is not None
+              and 1 <= int(totals[:, idx].max()) <= SPARSE_TIE_MAX_HITS)
+    return max(eligible, key=lambda i: (
+        int(totals[i, higher[0]]) if higher else 0,
+        int(totals[i, idx]),
+        int(totals[i, higher[1]]) if len(higher) > 1 else 0,
+        int(pool_4plus[i]) if sparse else 0,
+        -i,
+    ))
+
+
+def five_start(matrix, bounds, scheme):
+    """Earliest unseen origin for an approved full-range, single-code policy.
+
+    Never apply a later fit to its own training rows, truncated lookbacks,
+    other uploads or a corrected prefix. Both contenders used the same days.
+    """
+    model = POLICY.get(scheme.game)
+    if not model or scheme.code not in model["hits"]:
+        return None
+    n = model["n"]
+    if len(matrix) < n or len(bounds) < n or (len(bounds) > n and bounds[n] != n):
+        return None
+    baseline, candidate = model["hits"][scheme.code]
+    if any(b < a for a, b in zip(baseline, candidate, strict=True)):
+        return None
+    digest = hashlib.sha256(np.asarray(matrix[:n], dtype="<i8").tobytes())
+    digest.update(np.asarray(bounds[:n], dtype="<i8").tobytes())
+    return n if digest.hexdigest() == model["sha256"] else None
+
+
+def _winner(totals, days, thresholds, pool_4plus=None, *, prioritize_five=True):
     if days < MIN_DAYS:
         return 0, "insufficient_history"
-    # A draw counts once when at least one official variant has four hits;
-    # exact 4+ ties on the causal window break by higher-tier hits (5+, 6+),
-    # then (when 4+ counts in the window are sparse: 1..2) by causal pool 4+
-    # hits, then declaration order.
+    # Row zero is frequency. The last row is a non-selectable random control.
+    # All rows summarize the same completed days, including supplementary draws.
     idx = thresholds.index(TICKET_HIT_TARGET)
-    use_pool_tie = (
-        pool_4plus is not None
-        and len(totals) > 1
-        and 1 <= int(totals[:-1, idx].max()) <= SPARSE_TIE_MAX_HITS
-    )
-    best = max(
-        range(len(totals) - 1),
-        key=lambda i: (
-            *tuple(int(totals[i, k]) for k in range(idx, len(thresholds))),
-            int(pool_4plus[i]) if use_pool_tie else 0,
-            -i,
-        ),
-    )
-    if totals[best, idx] <= totals[-1, idx]:
+    floor = max(int(totals[0, idx]), int(totals[-1, idx]) + 1)
+    if not prioritize_five:
+        # The incumbent maximizes 4+, then 5+ and 6+. Requiring its maximum
+        # as the floor is exactly that rule, including the sparse pool tie.
+        floor = max(floor, int(totals[:-1, idx].max()))
+    best = best_paid_method(totals[:-1], thresholds, floor, pool_4plus)
+    if best is None:
         return 0, "no_gain_over_random"
     return best, "winner"
 
@@ -290,6 +326,11 @@ def _forecast_origins(
     )
     results = {}
     reported = set()
+    calibrated = None
+    ticket_selector = select_winner is _winner and ticket_hits is not None
+    if (ticket_selector and eligible is None and low == 1 and high == universe
+            and max_run == 2 and not penalty_draws):
+        calibrated = five_start(matrix, bounds, scheme)
     for start in sorted(wanted | day_indices.keys()):
         if should_cancel is not None and should_cancel():
             break
@@ -306,9 +347,10 @@ def _forecast_origins(
                 matrix[:start], bounds[:start], universe, reported
             )
         if start in wanted:
+            use_five = calibrated is not None and start >= calibrated
             selected, reason = (
-                select_winner(totals, n_days, thresholds, pool_4plus_totals)
-                if select_winner is _winner and ticket_hits is not None
+                select_winner(totals, n_days, thresholds, pool_4plus_totals, prioritize_five=use_five)
+                if ticket_selector
                 else select_winner(totals, n_days, thresholds)
             )
             chosen = selected
@@ -334,6 +376,8 @@ def _forecast_origins(
                 "hits": _counts(totals[chosen], thresholds),
                 "random_hits": _counts(totals[-1], thresholds),
             }
+            if ticket_selector:
+                details["priority"] = "5+" if use_five else "4+"
             results[int(start)] = (forecast, details)
         if start in day_indices:
             day = day_indices[start]

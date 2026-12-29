@@ -131,7 +131,8 @@ def lr_semantics(lot, scheme, hit_target, *, layout=None):
         "formulas": method_formulas({name for names in catalog.values() for name in names}
                                     | set(dynamic_winner.CANDIDATES) | set(lr_ticket_experts.DEFAULT_EXPERTS)
                                     | {"frequency", "random"}),
-        "selection": _digest((rules, executed, layout_formulas(), tuple(lr_hypotheses.VALIDATION_PERCENTILES),
+        "selection": _digest((rules, executed, dynamic_winner.DYNAMIC_VERSION, layout_formulas(),
+                              tuple(lr_hypotheses.VALIDATION_PERCENTILES),
                               decision.game_hit_target(lot.bench_key, hit_target),
                               lr_pool_ranking.LR_MAX_CONSECUTIVE_RUN)),
         "geometry": _digest((lot.game_id, lot.bench_keys, asdict(lot.geo), lot.min_hit_target)),
@@ -214,4 +215,4 @@ def dynamic_formulas():
         lr_budget_forecast._dynamic_scores, lr_budget_forecast.choose_dynamic_winner,
         dynamic_winner.choose_dynamic_winner,
     )]
-    return _digest((formulas, rules, executed))
+    return _digest((formulas, rules, executed, dynamic_winner.DYNAMIC_VERSION))

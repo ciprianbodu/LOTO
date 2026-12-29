@@ -394,7 +394,8 @@ def update_all() -> int:
     """Verifică și actualizează toate jocurile. Returnează numărul total de rânduri adăugate."""
     istoric_dir = _find_istoric_dir()
     if not istoric_dir:
-        print("[UPDATE-CSV] Folderul _ISTORIC/ nu există — skip.")
+        games = ", ".join(cfg["display_name"] for cfg in GAME_CONFIGS.values())
+        print(f"[UPDATE-CSV] NEACTUALIZATE: {games}. Folderul _ISTORIC lipsește sau nu este accesibil.")
         return 0
 
     total_added = 0

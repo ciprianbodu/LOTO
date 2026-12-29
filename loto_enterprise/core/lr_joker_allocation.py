@@ -178,20 +178,15 @@ def allocate_joker(plan, source, *, choices=None):
     else:
         recipe = pattern._recipe("joker", settings, evidence)
         rankings = pattern._daily_rankings(matrix, lot.max_n, bounds, start)
-        if method in pattern.BLEND_NAMES:
+        if method == pattern.EXTENDED:
+            rankings[method], _ = pattern.extended_orders(recipe, matrix, bounds, start)
+        elif method == pattern.RESIDUAL:
+            rankings[method] = pattern.residual_orders(matrix, bounds, lot.max_n, start)
+        elif method in pattern.BLEND_NAMES:
             rankings = pattern.blended_rankings(rankings)
-        elif method in pattern.CHRONO_NAMES:
-            from loto_enterprise.core.lr_chrono import ARMS, daily_orders
+        elif method in pattern.CHRONO_NAMES or method in pattern.JOKER_BASE:
             rankings.update(pattern.hybrid_rankings(matrix, lot.max_n, bounds, start, rankings))
-            series = {}
-            for arm in ARMS:
-                series[arm] = []
-                for i, draw in enumerate(matrix[start:]):
-                    ticket = pattern._place(recipe, rankings[arm][i], bonus[i][0])[0]
-                    actual = set(draw)
-                    series[arm].append(max(len(actual.intersection(row))
-                                           for row, _, _ in expand_plan(ticket).variants))
-            rankings = daily_orders(rankings, series, bounds[start:])
+            rankings[method] = pattern.replay_daily(method, recipe, rankings, bounds[start:], bonus, matrix[start:])
         elif method in pattern.HYBRID_NAMES:
             rankings = pattern.hybrid_rankings(matrix, lot.max_n, bounds, start, rankings)
         elif method in pattern.DISCOVERY:
@@ -241,4 +236,12 @@ def allocate_joker(plan, source, *, choices=None):
         info = result["forecast"]["joker_selection"]
         info["ranks"] = policy
         info["method"] = f'{info.get("method", "Joker")} · ranguri {policy[0]} și {policy[1]}'
-    return dict(result, walk_forward=dict(evidence, summary=updated, joker_allocation=proof))
+    result = dict(result, walk_forward=dict(evidence, summary=updated, joker_allocation=proof))
+    if simple and evidence.get("auto_comparison"):
+        from loto_enterprise.core.lr_joker_distinct import challenge
+        return challenge(result, choices, joker_orders(bonus, bounds, start, policy))
+    if not simple and evidence.get("auto_comparison"):
+        from loto_enterprise.core.lr_fixed_share_joker import challenge
+        selected = joker_orders(bonus, bounds, start, policy)
+        return challenge(result, lot, engine, bounds, recipe, rankings[method], selected)
+    return result

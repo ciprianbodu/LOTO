@@ -136,6 +136,114 @@ def _ticket_hit_counts(summary, game, first_threshold):
     )
 
 
+def _show_chronological_checks(choice):
+    """Always show the same probes, including the ones that lost."""
+    chrono = choice["chronological"]
+    residual = choice.get("residual_test") or {}
+    earlier = residual.get("earlier_validation", choice["validation"])
+    portfolio = chrono.get("original_test", earlier)
+    slip = (choice.get("dynamic_slips") or {}).get("validation")
+    mix = choice.get("integral_adaptive")
+    floor = choice.get("integral_floor")
+    ui.label(f"Test cronologic · ultimele {portfolio['rows']} extrageri").classes("text-body2 text-weight-bold")
+    ui.label("Stânga arată reperul ales înainte de test. Dreapta arată rezultatul fiecărei reguli, "
+             "inclusiv al celor respinse.").classes("text-caption")
+    for label, probe in (("Selector integral optimizat", floor),
+                         ("Portofoliu integral", portfolio), ("Schimb de bilet", slip),
+                         ("Filtru de acoperire", choice.get("prefix_test")),
+                         ("Model bayesian zilnic", residual.get("validation")),
+                         ("Selecție zilnică adaptivă", mix and {"after": mix["adaptive_hits"]}),
+                         ("Integral + adaptiv", mix),
+                         ("Integral + adaptiv cu toleranță", mix and mix["steady"])):
+        if not probe:
+            continue
+        old4, old5 = probe["before"] if "before" in probe else mix["before"]
+        new4, new5 = probe["after"]
+        ui.label(f"{label} · 4+ {old4} → {new4} · 5+ {old5} → {new5}").classes("text-body2")
+    if (choice.get("distinct_control") or choice.get("fusion") or {}).get("promoted"):
+        return
+    if floor:
+        reasons = {
+            "control": "Selectorul optimizat nu a crescut 5+ cu păstrarea pragului de 4+.",
+            "incumbent": "Selectorul optimizat păstrează biletul activ.",
+            "history": "Selectorul optimizat a crescut 5+ în test, dar biletul pierde pe cel puțin o perioadă verificată.",
+            "coverage": "Selectorul optimizat a crescut 5+ în test, dar nu a trecut verificarea finală a biletului.",
+            "activated": "Selectorul optimizat a crescut 5+ și a păstrat pragurile pe istoric și pe bilet.",
+        }
+        ui.label(reasons[floor["status"]]).classes("text-body2 text-weight-bold")
+        if floor["source"] == "joker26":
+            ui.label("La Joker, ultimele 26 de zile de extragere încheiate decid între votul zilnic "
+                     "și frecvența pe tot istoricul.").classes("text-caption")
+    if mix and not (floor and floor["promoted"]):
+        ui.label("Combinațiile aleg un singur pachet înaintea fiecărei zile. A doua reacționează "
+                 "mai lent la diferențe izolate la 4+.").classes("text-caption")
+        status = {
+            "control": "Nicio combinație nu a crescut 5+ cu cel puțin același număr de rezultate la 4+.",
+            "incumbent": "Combinația păstrează selecția existentă pentru ziua următoare.",
+            "history": "Combinația a crescut 5+ în test, dar biletul propus pierde pe istoric.",
+            "coverage": "Combinația a crescut 5+ în test, dar biletul nu a trecut verificarea finală a acoperirii și a scorului.",
+            "activated": "Combinația a crescut 5+ în test și a trecut toate verificările biletului.",
+        }
+        ui.label(status[mix["status"]]).classes("text-caption")
+    if residual.get("promoted"):
+        ui.label("Modelul bayesian a crescut 5+ în test și a trecut verificarea pe istoricul complet.").classes("text-body2")
+    elif residual.get("qualified"):
+        ui.label("Modelul bayesian a crescut 5+ în test, dar a fost respins la verificarea "
+                 "istoricului și a acoperirii biletului.").classes("text-caption")
+
+
+def _show_extended_check(result):
+    ui.label(f"Joker · istoric extins · {result['evaluated']:,} extrageri".replace(",", ".")).classes(
+        "text-body2 text-weight-bold")
+    if result["before"] is None:
+        ui.label("Am păstrat selecția curentă. Pentru acest bilet lipsește o comparație "
+                 "directă pe întreaga perioadă.").classes("text-caption")
+        return
+    old4, old5 = result["before"]
+    new4, new5 = result["after"]
+    ui.label(f"Ambele metode recalculate de la început · 4+ {old4} → {new4} · "
+             f"5+ {old5} → {new5}").classes("text-body2")
+    reason = {
+        "activated": "Au crescut rezultatele la 5+ fără pierderi la 4+. Prețul rămâne același.",
+        "extended": "Propunerea nu a crescut 5+ cu cel puțin același scor la 4+.",
+        "history": "Pe unul dintre intervalele recente, scorul propunerii a scăzut.",
+        "coverage": "Propunerea ar fi redus acoperirea matematică a biletului.",
+    }
+    ui.label(reason[result["status"]]).classes("text-caption")
+
+
+def _show_extended_slip(result):
+    check = result.get("control")
+    if check:
+        old4, old5 = check["before"]
+        new4, new5 = check["after"]
+        ui.label(f"Schimb ales înaintea ultimelor {check['rows']} extrageri · "
+                 f"4+ {old4} → {new4} · 5+ {old5} → {new5}").classes("text-caption")
+    if result["status"] == "control":
+        ui.label("Am păstrat biletul. Schimbul ales înaintea testului a pierdut "
+                 "rezultate pe intervalul de control.").classes("text-body2")
+        return
+    n = result["training"] + result["wfv"]
+    ui.label(f"Istoric extins · {n:,} extrageri".replace(",", ".")).classes("text-body2 text-weight-bold")
+    if result["promoted"]:
+        old4, old5 = result["before"]
+        new4, new5 = result["after"]
+        ui.label(f"Comparație retrospectivă · 4+ {old4} → {new4} · "
+                 f"5+ {old5} → {new5}").classes("text-body2")
+        ui.label(f"Scorul însumează {result['training']} extrageri istorice și "
+                 f"{result['wfv']} extrageri cu WFV reinițializat. La ambele praguri, acoperirea "
+                 "biletului următor a rămas cel puțin la fel de mare.").classes("text-caption")
+    elif result["status"] == "history":
+        ui.label("Am păstrat biletul. Fiecare schimb propus a pierdut la 4+ sau 5+ "
+                 "pe cel puțin un interval recent.").classes("text-caption")
+    else:
+        ui.label("Am păstrat biletul. Schimburile care au trecut testul pe istoric "
+                 "ar fi redus acoperirea matematică.").classes("text-caption")
+    if result["gap"]:
+        ui.label(f"Între cele două perioade au rămas {result['gap']} extrageri "
+                 "în afara comparației.").classes("text-caption")
+
+
 def _show_joint_choice(choice):
     def percent(count):
         return f"{100 * count / choice['denominator']:.5f}%".replace(".", ",")
@@ -150,10 +258,23 @@ def _show_joint_choice(choice):
     if choice.get("discovery"):
         chrono = choice.get("chronological")
         if chrono:
-            key = chrono["candidate"]
+            extended = choice.get("joker_extended") or {}
+            exchange = choice.get("extended_slip") or {}
+            fusion = choice.get("distinct_control") or choice.get("fusion") or {}
+            active_extended = extended.get("promoted") or exchange.get("promoted") or fusion.get("promoted")
+            optimized = (choice.get("integral_floor") or {}).get("promoted")
+            bayes = (choice.get("residual_test") or {}).get("promoted")
+            refit = (choice.get("dynamic_slips") or {}).get("promoted") and not bayes
+            key = choice["validation"]["calibration"]["selected"] if refit or bayes else chrono["candidate"]
             label = key if key.startswith("LR ") else "Simple · " + simple_label(key)
-            ui.label(f"Metodă aleasă înaintea testului · {label}").classes("text-body2 text-weight-bold")
-            policy = chrono.get("auto_policy") or {}
+            kind = "Schimb de bilet" if refit else "Model bayesian zilnic" if bayes else "Portofoliu integral"
+            if not optimized and not active_extended:
+                ui.label(f"{kind} · metodă aleasă înaintea testului · {label}").classes("text-body2 text-weight-bold")
+            combined = (choice.get("integral_adaptive") or {}).get("promoted")
+            if refit and not combined and not optimized and not active_extended:
+                active = simple_label(choice.get("selected_key", choice["selected"]))
+                ui.label(f"Bilet activ după recalcularea pe tot istoricul · {active}").classes("text-body2")
+            policy = {} if refit or bayes or optimized or active_extended else (chrono.get("auto_policy") or {})
             tie = policy.get("ties", {}).get(str(choice.get("recent_start")))
             if tie:
                 counts = tie["covered_5"]
@@ -168,17 +289,86 @@ def _show_joint_choice(choice):
             changed = choice["selected"] != choice["reference"]
             status = "Selecția s-a schimbat." if changed else "S-a păstrat selecția anterioară."
             ui.label(f"Comparația include învățarea online și combinațiile cu metodele existente. {status}").classes("text-caption")
-        if choice.get("slip_exchange") and choice["selected"] != choice["reference"]:
+        if (choice.get("slip_exchange") and not choice.get("fusion")
+                and not choice.get("distinct_control") and choice["selected"] != choice["reference"]):
             ui.label("Pachetul folosește un bilet întreg din altă repartizare. "
                      "Suma și numărul de variante se păstrează.").classes("text-caption")
         ui.label("Scorul numără extragerile în care cel puțin o variantă plătită a atins pragul.").classes("text-caption")
         if (check := choice.get("validation")) and "before" in check:
-            old4, old5 = check["before"]
-            new4, new5 = check["after"]
-            ui.label(f"Test separat pe ultimele {check['rows']} extrageri · 4+ {old4} → {new4} · "
-                     f"5+ {old5} → {new5}").classes("text-body2")
             if chrono:
-                if chrono["promoted"]:
+                _show_chronological_checks(choice)
+                if extended and not choice.get("distinct_control"):
+                    _show_extended_check(extended)
+                if exchange and not fusion.get("promoted"):
+                    _show_extended_slip(exchange)
+                if fusion.get("promoted"):
+                    old, new = fusion["before"], fusion["after"]
+                    games = {"fixed_share_649": "6/49", "fixed_share_540": "5/40", "fixed_share_joker": "Joker"}
+                    game = games.get(fusion.get("method"))
+                    title = f"{game} · Auto cu Fixed Share" if game else "Auto cu Standard și Fixed Share"
+                    if fusion.get("method") == "joker_distinct":
+                        title = "Joker · la acest buget"
+                    elif fusion.get("method") == "cross_budget":
+                        title = f"{fusion['game']} · la acest buget"
+                    ui.label(f"{title} · {fusion['rows']} de extrageri de control · "
+                             f"4+ {old[0]} → {new[0]} · 5+ {old[1]} → {new[1]}").classes("text-body2 text-weight-bold")
+                    if fusion.get("method") == "cross_budget":
+                        ui.label(f"Extrageri distincte cu 5+ în plus față de toate bugetele de referință "
+                                 f"· {fusion['new_draws']}").classes("text-body2")
+                        ui.label("Am eliminat repetările între bugete și tarife. Rezultatul este retrospectiv.").classes("text-caption")
+                        count = fusion["changed"]
+                        changed = "o variantă" if count == 1 else f"{count} variante"
+                        decision = (f"Auto a modificat {changed} folosind schema {fusion['code']}. "
+                                    "Costul rămâne același. Acoperirea la 4+ și 5+ se păstrează sau crește.")
+                    elif fusion.get("method") == "joker_distinct":
+                        ui.label(f"Joker · extrageri distincte cu 5+ adăugate la totalul celor zece bugete "
+                                 f"· {fusion['new_draws']}").classes("text-body2")
+                        ui.label("Am comparat retrospectiv bugetele. Fiecare extragere contează o singură "
+                                 "dată, indiferent de tarif.").classes("text-caption")
+                        decision = (f"Auto a preluat o variantă din schema {fusion['code']}. "
+                                    "Costul și bilele Joker rămân aceleași. Acoperirea la 4+ și 5+ se păstrează sau crește.")
+                    elif game == "Joker":
+                        ui.label("Controlul păstrează selecția Integral. Auto a ales schimbul pe tot istoricul WFV. "
+                                 "Rezultatul este exploratoriu.").classes("text-caption")
+                        decision = (f"Auto a înlocuit un număr în schema {fusion['code']}. "
+                                    "Bila Joker, costul și acoperirea la 4+ și 5+ rămân aceleași.")
+                    elif game:
+                        ui.label("În control, Fixed Share redistribuie numerele pe întregul pachet. "
+                                 "Pentru biletul actual, Auto a selectat variante din acest pachet după "
+                                 "recalcularea pe tot istoricul WFV. Rezultatul este exploratoriu.").classes("text-caption")
+                        count = fusion["changed"]
+                        changed = "o variantă simplă" if count == 1 else f"{count} variante simple"
+                        decision = (f"Auto a modificat {changed}. Costul rămâne același. "
+                                    "Acoperirea la 4+ și 5+ se păstrează sau crește.")
+                    else:
+                        ui.label("Am comparat regulile pe acest istoric. Rezultatul este exploratoriu.").classes("text-caption")
+                        decision = (f"Auto a înlocuit {fusion['changed']} variante simple cu variante din schema "
+                                    f"{fusion['code']}. Costul rămâne același.")
+                elif exchange.get("promoted"):
+                    decision = "Schimb activ pe un bilet întreg. Prețul și numărul variantelor rămân aceleași."
+                elif active_extended:
+                    route = "consens" if extended["next_source"] == "paid_consensus" else "vot zilnic sau frecvență"
+                    decision = f"Selecție activă pentru următoarea zi · {route} pe ultimele 26 de zile de extragere."
+                elif optimized:
+                    name = choice.get("selected_key", choice["selected"])
+                    label = name if name.startswith("LR ") else simple_label(name)
+                    decision = f"Selecție activă pentru următoarea zi · {label}"
+                elif combined:
+                    name = choice.get("selected_key", choice["selected"])
+                    label = name if name.startswith("LR ") else simple_label(name)
+                    rule = "cu toleranță" if choice["integral_adaptive"]["rule"] == "steady" else "strictă"
+                    decision = f"Combinația {rule} a ales pentru următoarea zi · {label}"
+                elif refit:
+                    frozen = check["calibration"]
+                    if frozen.get("reference") == frozen["selected"]:
+                        decision = ("În test, regula a păstrat biletul inițial. Schimbul care a crescut "
+                                    "scorul la 5+ a apărut abia la recalcularea pe tot istoricul.")
+                    else:
+                        decision = ("Schimbul unui bilet întreg a crescut scorul istoric la 5+. "
+                                    "Testul separat măsoară regula de selecție înainte de recalculare.")
+                elif bayes:
+                    decision = "Selecția activă folosește modelul bayesian zilnic."
+                elif chrono["promoted"]:
                     decision = "Metoda testată a fost activată."
                 elif not check["accepted"]:
                     decision = "Am păstrat selecția anterioară deoarece cel puțin un scor a scăzut în test."
@@ -194,9 +384,17 @@ def _show_joint_choice(choice):
                         reason = "acoperirea sau scorul final nu a permis schimbarea"
                     decision = f"Am păstrat selecția anterioară deoarece {reason}."
                 ui.label(decision).classes("text-body2")
-                ui.label("Testul compară metode alese înaintea ultimului sfert de zile. "
-                         "Scorul istoric de mai sus privește biletul activ.").classes("text-caption")
+                if choice.get("distinct_control"):
+                    ui.label("Clasamentele zilnice folosesc numai extrageri anterioare. Am ales regula după "
+                             "compararea rezultatelor de control. Avantajul predictiv rămâne neconfirmat.").classes("text-caption")
+                else:
+                    ui.label("Testul folosește numai date anterioare zilei evaluate. "
+                             "Scorul istoric de mai sus privește biletul activ.").classes("text-caption")
             else:
+                old4, old5 = check["before"]
+                new4, new5 = check["after"]
+                ui.label(f"Test separat pe ultimele {check['rows']} extrageri · 4+ {old4} → {new4} · "
+                         f"5+ {old5} → {new5}").classes("text-body2")
                 ui.label("În acest test, metoda a fost aleasă înaintea perioadei verificate. "
                          "Selecția curentă folosește tot istoricul.").classes("text-caption")
                 if choice.get("hybrid") and not check["accepted"]:
@@ -372,27 +570,46 @@ def _format_ticket_slip_text(records, game_names) -> str:
     return "\n".join(lines).strip()
 
 
+def _simple_slips_html(tickets):
+    """Render a complete, read-only grid without a Vue component per ball."""
+    cards = []
+    for number, ticket in enumerate(tickets, start=1):
+        cards.append(
+            f'<article class="lr-simple-slip" aria-label="Bilet {number}">'
+            f'<div class="text-subtitle2 text-weight-bold">Bilet {number}</div>'
+        )
+        for zone, area in zip("ABCD"[:len(ticket)], ticket, strict=True):
+            cards.append(
+                f'<div class="lr-simple-row" role="group" aria-label="Bilet {number} · Zona {zone}">'
+                f'<span class="text-caption text-weight-bold">{zone}</span>'
+            )
+            for ball in area["numbers"]:
+                cards.append(f'<span class="lr-pool-ball">{int(ball)}</span>')
+            if area.get("joker") is not None:
+                joker = int(area["joker"])
+                cards.append(
+                    f'<span class="lr-pool-ball lr-joker" title="Joker {joker}" '
+                    f'aria-label="Joker {joker}">{joker}</span>'
+                )
+            cards.append('</div>')
+        cards.append('</article>')
+    return "".join(cards)
+
+
 def _show_simple_slips(tickets):
-    if len(tickets) > 12:
-        rows = _ticket_rows({"tickets": tickets})
-        fields = [("ticket", "Bilet"), ("zone", "Zonă"), ("numbers", "Numere")]
-        if tickets[0][0].get("joker") is not None:
-            fields.append(("joker", "Joker"))
-        _responsive_table(fields, rows, row_key="id", page_size=12,
-                          label="Toate variantele simple").classes("lr-ticket-table")
-        return
-    with ui.element("div").classes("lr-simple-slips w-full"):
-        for number, ticket in enumerate(tickets, start=1):
-            with ui.card().props("flat bordered").classes("lr-simple-slip min-w-0"):
-                ui.label(f"Bilet {number}").classes("text-subtitle2 text-weight-bold")
-                for zone, area in zip("ABCD"[:len(ticket)], ticket, strict=True):
-                    with ui.element("div").classes("lr-simple-row").props(
-                            f'role="group" aria-label="Bilet {number} · Zona {zone} · Variantă simplă"'):
-                        ui.label(zone).classes("text-caption text-weight-bold")
-                        for ball in area["numbers"]:
-                            ui.label(str(ball)).classes("lr-pool-ball")
-                        if area.get("joker") is not None:
-                            ui.label(f"Joker {area['joker']}").classes("lr-joker text-weight-bold")
+    ui.html(_simple_slips_html(tickets)).classes("lr-simple-slips w-full min-w-0")
+
+
+def _scroll_to_recommendation(container):
+    """Wait for the new grid and its layout, only in the requesting client."""
+    container.client.run_javascript("""
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            const target = document.getElementById('lr-recommended-pools');
+            if (!target?.querySelector('.lr-result')) return;
+            const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            target.scrollIntoView({block: 'start', behavior: reduced ? 'instant' : 'smooth'});
+        }));
+    """)
 
 
 def _saved_tickets(records, game_names, preferred):
@@ -404,7 +621,7 @@ def _saved_tickets(records, game_names, preferred):
     budgets = {(row.get("settings") or {}).get("budget_bani") for row in records}
     if len(budgets) == 1 and None not in budgets:
         label += f" · {lei_text(budget_in_lei(budgets.pop()))}/joc"
-    ui.label(label).classes("text-caption")
+    ui.label(label).props('role="status"').classes("text-caption")
     choices = {row["game"] for row in records}
     if len(choices) == 1:
         _show_recommended_pools(records, game_names)
@@ -464,6 +681,16 @@ def _show_recommended_pools(records, game_names):
             ui.label(draw).classes("text-caption")
             if evidence.get("prediction_trial"):
                 ui.label("Învățare online · selecție manuală").classes("text-caption")
+            summary = evidence.get("summary") or {}
+            has_results = summary.get("evaluated") and "ticket_4plus" in summary
+            if has_results:
+                from ui_wfv_balance import balance_anchor
+                with ui.row().classes("items-center gap-2"):
+                    ui.label(f"Istoric · {summary['evaluated']} extrageri").classes("text-caption")
+                    for threshold in (4, 5):
+                        if (hits := summary.get(f"ticket_{threshold}plus")) is not None:
+                            ui.label(f"{threshold}+ · {hits}").classes("lr-metric")
+                    ui.link("Vezi câștigurile simulate", "#" + balance_anchor(record["game"])).classes("wf-jump")
             if simple:
                 _show_simple_slips(tickets)
             else:
@@ -483,13 +710,7 @@ def _show_recommended_pools(records, game_names):
                             with ui.row().classes("items-center gap-2").props('role="group" aria-label="Urna 2 pe bilet"'):
                                 ui.label("Urna 2 · pe bilet").classes("text-caption")
                                 ui.label(str(joker)).classes("lr-pool-ball lr-joker")
-            summary = evidence.get("summary") or {}
-            if summary.get("evaluated") and "ticket_4plus" in summary:
-                with ui.row().classes("items-center gap-2"):
-                    ui.label(f"Istoric · {summary['evaluated']} extrageri").classes("text-caption")
-                    for threshold in (4, 5):
-                        if (hits := summary.get(f"ticket_{threshold}plus")) is not None:
-                            ui.label(f"{threshold}+ · {hits}").classes("lr-metric")
+            if has_results:
                 with ui.expansion("Selecție și rezultate pe istoric", icon="insights").classes("lr-more w-full"):
                     _show_auto_choice(evidence)
                     period = f"{_date_label(summary['first_date'])} – {_date_label(summary['last_date'])}"
@@ -497,8 +718,6 @@ def _show_recommended_pools(records, game_names):
                     label = "pe aceeași variantă simplă" if simple else "pe aceeași variantă LR"
                     ui.label(f"Extrageri cu potriviri {label} · "
                              + _ticket_hit_counts(summary, record["game"], 3 if simple else 4)).classes("text-body2 text-weight-bold")
-                    if simple:
-                        ui.link("Vezi fiecare extragere verificată", "#lr-walk-forward").classes("text-caption")
                     settings = evidence.get("settings") or {}
                     policy = ("daily" if settings.get("selection_policy") == ONLINE_TICKET_EXPERTS
                               else settings.get("replay_policy", "fixed"))
@@ -1496,12 +1715,27 @@ def lr_budget_panel(
             display: grid; gap: .75rem;
             grid-template-columns: repeat(auto-fit, minmax(min(100%, 17.5rem), 1fr));
         }
-        .lr-simple-slip { padding: .8rem; gap: .45rem; }
-        .lr-simple-row {
-            display: grid; grid-template-columns: 1.1rem repeat(6, minmax(0, 1fr));
-            align-items: center; gap: .3rem; width: 100%; max-width: 22rem;
+        .lr-simple-slip {
+            display: flex; flex-direction: column; min-width: 0; gap: .45rem;
+            border: 1px solid var(--loto-line, #cedbd3); border-radius: 10px;
+            padding: .8rem; break-inside: avoid;
         }
-        .lr-simple-row .lr-pool-ball { min-width: 0; padding: .28rem 0; font-size: 1rem; }
+        .lr-simple-row {
+            display: grid; grid-template-columns: 1.1rem; grid-auto-flow: column;
+            grid-auto-columns: minmax(0, 2.15rem); align-items: center; gap: .3rem; width: 100%;
+        }
+        .lr-simple-row .lr-pool-ball {
+            display: grid; place-items: center; padding: 0; min-width: 0;
+            width: 100%; aspect-ratio: 1; font-size: 1rem; line-height: 1;
+        }
+        .lr-simple-row .lr-joker {
+            position: relative; background: #fff2ce; color: #854d0e; border-color: #eab558;
+        }
+        .lr-simple-row .lr-joker::before {
+            content: 'J'; position: absolute; top: -.25rem; left: -.2rem;
+            font-size: .65rem; line-height: 1.1; color: inherit; background: inherit;
+            padding: 0 2px; border-radius: 50%;
+        }
         .lr-ticket-table .lr-ticket-numbers span:last-child {
             color: #166534; font-weight: 700; font-variant-numeric: tabular-nums;
         }
@@ -1688,7 +1922,7 @@ def lr_budget_panel(
             "Generează recomandarea", icon="confirmation_number", color="positive",
         ).props("no-caps unelevated text-color=dark aria-busy=false").classes("lr-generate w-full sm:w-auto sm:ml-auto")
         pool_summary = ui.column().classes("lr-saved w-full min-w-0 gap-2 empty:hidden").props(
-            'id="lr-recommended-pools" role="region" aria-label="Pool recomandat" aria-live="polite"'
+            'id="lr-recommended-pools" role="region" aria-label="Bilete recomandate"'
         )
 
     with ui.expansion("Bilete și analiză", value=False).classes("w-full min-w-0") as panel:
@@ -2217,6 +2451,8 @@ def lr_budget_panel(
                             display_auto_results(jobs, plans)
                             if on_request_recommendation is not None:
                                 validated_settings = registration_settings(), still_current, inputs["histories"]
+                            if recommendation_state is not None and not pool_summary.is_deleted:
+                                _scroll_to_recommendation(pool_summary)
                     elif ready:
                         reasons = [f"{game_options.get(key, 'Registru prospectiv')} · {error}" for key, error in errors.items()]
                         show_status(" ".join(reasons) or "Înregistrarea noii recomandări nu a fost confirmată integral.")

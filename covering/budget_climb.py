@@ -164,9 +164,15 @@ def _climb(
     present = set(selected)
     targets = np.flatnonzero(sizes == guarantee)
     next_t = min(top, guarantee + 1)
+    next2_t = min(top, guarantee + 2)
     targets_next = (
         np.flatnonzero(sizes == next_t)
         if next_t > guarantee
+        else np.empty(0, dtype=np.intp)
+    )
+    targets_next2 = (
+        np.flatnonzero(sizes == next2_t)
+        if next2_t > next_t
         else np.empty(0, dtype=np.intp)
     )
     pairs: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
@@ -179,7 +185,7 @@ def _climb(
     )
     for _ in range(effective_moves):
         # Aim at a guarantee subset no ticket meets yet (falling back to the
-        # next threshold when guarantee subsets are mostly covered): a ticket
+        # next thresholds when guarantee subsets are mostly covered): a ticket
         # that meets it in all but one place takes the missing number, testing
         # all removable positions on that ticket.
         uncovered = -1
@@ -195,6 +201,13 @@ def _climb(
                 if cnt[next_t, s] == 0:
                     uncovered = s
                     target_level = next_t
+                    break
+        if uncovered < 0 and len(targets_next2):
+            for _try in range(16):
+                s = int(targets_next2[rng.randrange(len(targets_next2))])
+                if cnt[next2_t, s] == 0:
+                    uncovered = s
+                    target_level = next2_t
                     break
         if uncovered < 0:
             i = rng.randrange(len(selected))
@@ -271,6 +284,7 @@ def _climb(
                 g_gain - g_lose,
                 deltas.get(min(guarantee, top), 0),
                 deltas.get(next_t, 0),
+                deltas.get(next2_t, 0),
                 deltas.get(min(3, top), 0),
             )
             if best_move is None or score_key > best_move[0]:
@@ -290,6 +304,113 @@ def _climb(
         present.add(moved)
         selected[i] = moved
         accepted += 1
+
+    # Deterministic 1-ball steep-ascent sweep over critical/uncovered subset slices
+    idx_by_pos = [np.flatnonzero(member[p]) for p in range(v)]
+    sweep_passes = 1 if (v >= 18 and len(selected) >= 200) else 2
+    for _pas in range(sweep_passes):
+        improved_pass = False
+        for i in range(len(selected)):
+            mask = selected[i]
+            xs = [p for p in range(v) if ((mask >> p) & 1) and occupied[p] > 1]
+            if not xs:
+                continue
+            ys = [p for p in range(v) if not ((mask >> p) & 1)]
+            if not ys:
+                continue
+            crit_x = {}
+            crit_g_x = {}
+            for x in xs:
+                ix = idx_by_pos[x]
+                ii = inter[i, ix]
+                crit_x[x] = {t: ix[(ii == t) & (cnt[t, ix] == 1)] for t in range(1, top + 1)}
+                if guarantee <= top:
+                    crit_g_x[x] = ix[
+                        (ii == guarantee) & (cnt[guarantee, ix] == 1) & (sizes[ix] == guarantee)
+                    ]
+                else:
+                    crit_g_x[x] = np.empty(0, dtype=np.intp)
+            cand_y = {}
+            cand_g_y = {}
+            for y in ys:
+                iy = idx_by_pos[y]
+                ii = inter[i, iy]
+                cand_y[y] = {t: iy[(ii == t - 1) & (cnt[t, iy] == 0)] for t in range(1, top + 1)}
+                if guarantee <= top:
+                    cand_g_y[y] = iy[
+                        (ii == guarantee - 1) & (cnt[guarantee, iy] == 0) & (sizes[iy] == guarantee)
+                    ]
+                else:
+                    cand_g_y[y] = np.empty(0, dtype=np.intp)
+
+            best_sweep = None
+            for x in xs:
+                base_m = mask & ~(1 << x)
+                cx = crit_x[x]
+                cgx = crit_g_x[x]
+                mx_row = member[x]
+                for y in ys:
+                    moved = base_m | (1 << y)
+                    if moved in present:
+                        continue
+                    my_row = member[y]
+                    cgy = cand_g_y[y]
+                    dg_cov = int(np.count_nonzero(~mx_row[cgy])) - int(
+                        np.count_nonzero(~my_row[cgx])
+                    )
+                    if dg_cov < 0:
+                        continue
+                    cy = cand_y[y]
+                    deltas = {}
+                    ok = True
+                    strict = False
+                    for t in range(1, top + 1):
+                        g_arr = cy[t]
+                        l_arr = cx[t]
+                        d = int(weights[g_arr[~mx_row[g_arr]]].sum()) - int(
+                            weights[l_arr[~my_row[l_arr]]].sum()
+                        )
+                        if d < 0:
+                            ok = False
+                            break
+                        deltas[t] = d
+                        if t >= 3 and d > 0:
+                            strict = True
+                    if not ok or not (strict or dg_cov > 0):
+                        continue
+                    score_key = (
+                        dg_cov,
+                        deltas.get(min(guarantee, top), 0),
+                        deltas.get(next_t, 0),
+                        deltas.get(next2_t, 0),
+                        deltas.get(min(3, top), 0),
+                    )
+                    if best_sweep is None or score_key > best_sweep[0]:
+                        best_sweep = (score_key, x, y, moved)
+            if best_sweep is not None:
+                _, x, y, moved = best_sweep
+                key = (x, y)
+                if key not in pairs:
+                    pairs[key] = (
+                        np.flatnonzero(member[x] & ~member[y]),
+                        np.flatnonzero(member[y] & ~member[x]),
+                    )
+                lose, gain = pairs[key]
+                old_lose, old_gain = inter[i, lose], inter[i, gain]
+                for t in range(1, top + 1):
+                    cnt[t, lose[old_lose == t]] -= 1
+                    cnt[t, gain[old_gain == t - 1]] += 1
+                inter[i, lose] -= 1
+                inter[i, gain] += 1
+                occupied[x] -= 1
+                occupied[y] += 1
+                present.discard(mask)
+                present.add(moved)
+                selected[i] = moved
+                accepted += 1
+                improved_pass = True
+        if not improved_pass:
+            break
     return tuple(selected), accepted
 
 

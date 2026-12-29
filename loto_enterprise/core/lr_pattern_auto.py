@@ -13,6 +13,9 @@ from loto_enterprise.benchmark.pattern_probabilities import VERSION, evaluate_pa
 from loto_enterprise.core.draw_validation import valid_draw_matrix
 from loto_enterprise.core.lr_blend import BLEND_NAMES, blended_rankings
 from loto_enterprise.core.lr_chrono import CHRONO_NAMES, daily_orders
+from loto_enterprise.core.lr_integral_floor import JOKER_BASE, JOKER_LABELS, joker_rankings
+from loto_enterprise.core.lr_joker_extended import EXTENDED, LABEL as LONG_LABEL, extended_orders, has_warmup
+from loto_enterprise.core.lr_residual import RESIDUAL, LABEL, residual_orders
 from loto_enterprise.core.lr_hybrid import HYBRID_NAMES, hybrid_rankings
 from loto_enterprise.core.lr_discovery import DISCOVERY, VERSION as DISCOVERY_VERSION, reduced_rankings
 from loto_enterprise.core.history import history_dates, training_cutoffs
@@ -128,7 +131,9 @@ RANKING_NAMES.update({
 })
 
 
-ALL_NAMES = RANKING_NAMES | BLEND_NAMES | DISCOVERY | HYBRID_NAMES | CHRONO_NAMES
+ALL_NAMES = RANKING_NAMES | BLEND_NAMES | DISCOVERY | HYBRID_NAMES | CHRONO_NAMES | JOKER_LABELS | {
+    RESIDUAL: LABEL, EXTENDED: LONG_LABEL,
+}
 
 
 def _daily_rankings(matrix, maximum, bounds, start):
@@ -172,7 +177,10 @@ def _ranked_ticket(method, recipe, ranking, joker_order, source, engine, evidenc
     _check_price(ticket, evidence)
     lookback = 55 if method == "pairs_55" else 100
     selection = {"method": ALL_NAMES[method], "source": method,
-                 "version": ("paid-chronological-1" if method in CHRONO_NAMES else
+                 "version": ("joker-extended-v1" if method == EXTENDED else
+                             "joker-vote-26-v1" if method in JOKER_BASE else
+                             "daily-residual-1" if method == RESIDUAL else
+                             "paid-chronological-1" if method in CHRONO_NAMES else
                              "online-hybrid-1" if method in HYBRID_NAMES else
                              DISCOVERY_VERSION if method in DISCOVERY else VERSION),
                  "fallback": False, "validation_draws": summary["objective_evaluated"]}
@@ -199,7 +207,7 @@ def _ranked_ticket(method, recipe, ranking, joker_order, source, engine, evidenc
 
 
 def ranked_plans(plan, source, *, hit_series=None, include_blends=False, include_discovery=False,
-                 include_hybrid=False, chronological=None):
+                 include_hybrid=False, chronological=None, include_residual=False):
     """Compare direct rankings for the same budget, dates and physical layout."""
     evidence = plan["walk_forward"]
     settings = evidence["settings"]
@@ -249,10 +257,48 @@ def ranked_plans(plan, source, *, hit_series=None, include_blends=False, include
     for method, ranks in rankings.items():
         yield method, evaluate(method, ranks)
     if chronological is not None and not omitted:
-        for method, ranks in daily_orders(rankings, hit_series, bounds[start:]).items():
+        if include_residual:
+            forecast = residual_orders(matrix, bounds, lot.max_n, start)
+            chronological[RESIDUAL] = lambda at: _place(recipe, forecast[at], bonus[at][0])[0]
+            yield RESIDUAL, evaluate(RESIDUAL, forecast)
+        orders = daily_orders(rankings, hit_series, bounds[start:])
+        for method, ranks in orders.items():
             # Rebuild the first control-day ticket from the same prefix ranks.
             chronological[method] = lambda at, orders=ranks: _place(recipe, orders[at], bonus[at][0])[0]
             yield method, evaluate(method, ranks)
+        if game == "joker" and include_residual:
+            for method, vote in JOKER_BASE.items():
+                ranks = joker_rankings(bounds[start:], hit_series["frequency_100"], hit_series[vote],
+                                       rankings["frequency_100"], orders[vote])
+                chronological[method] = lambda at, orders=ranks: _place(recipe, orders[at], bonus[at][0])[0]
+                yield method, evaluate(method, ranks)
+            if has_warmup(bounds, start):
+                orders, long_test = extended_orders(recipe, matrix, bounds, start)
+                chronological[EXTENDED] = lambda at, seq=orders: _place(recipe, seq[at], bonus[at][0])[0]
+                trial = evaluate(EXTENDED, orders)
+                trial["walk_forward"]["extended_replay"] = long_test
+                yield EXTENDED, trial
+
+
+def replay_daily(method, recipe, rankings, days, bonus, draws):
+    """Rebuild the paid daily rankings for both the UI and Joker allocation."""
+    from loto_enterprise.core.lr_chrono import ARMS
+    from loto_enterprise.core.lr_played_portfolio import expand_plan
+
+    def replay(orders):
+        hits = []
+        for i, draw in enumerate(draws):
+            ticket = _place(recipe, orders[i], bonus[i][0])[0]
+            actual = set(draw)
+            hits.append(max(len(actual.intersection(row)) for row, _, _ in expand_plan(ticket).variants))
+        return hits
+
+    series = {arm: replay(rankings[arm]) for arm in ARMS}
+    orders = daily_orders(rankings, series, days)
+    if method in JOKER_BASE:
+        votes = orders[JOKER_BASE[method]]
+        return joker_rankings(days, series["frequency_100"], replay(votes), rankings["frequency_100"], votes)
+    return orders[method]
 
 
 def select_pattern_ticket(plan, source):

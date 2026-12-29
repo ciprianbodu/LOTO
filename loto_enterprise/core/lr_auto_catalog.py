@@ -9,7 +9,7 @@ from covering.lr_budget import (FOUR_PLUS, SINGLE_SCHEME_MODE, CERTIFIED_PORTFOL
 from covering.lr_pool_ranking import LR_RESTRICTED_RANGE
 from loto_enterprise.core.lotteries import require_lottery
 from loto_enterprise.core.lr_budget_forecast import budget_plan_scheme, recommend_playable_games
-from loto_enterprise.core.lr_draw_prices import SPECIAL_DAY, effective_price_bani, is_special_day
+from loto_enterprise.core.lr_draw_prices import SPECIAL_DAY as SPECIAL_DAY, effective_price_bani, is_special_day
 from loto_enterprise.core.lr_pattern_auto import (BASE_RANKINGS, PATTERN_POLICY, ALL_NAMES, DISCOVERY, HYBRID_NAMES,
                                                    RANKING_NAMES, _check_price, _recipe,
                                                    ranked_plans, select_pattern_ticket)
@@ -17,7 +17,10 @@ from loto_enterprise.core.lr_blend import BLEND_NAMES
 from loto_enterprise.core.lr_joint_selection import JointSelection, coverage, main_rows
 from loto_enterprise.core.lr_dual_hits import best_at_floor, dual_winner, hit_counts
 from loto_enterprise.core.lr_played_portfolio import expand_plan, layout_identity, ticket_codes
-from loto_enterprise.core.lr_chrono import ARMS, CHRONO_NAMES
+from loto_enterprise.core.lr_chrono import ARMS, CHRONO_NAMES, DYNAMIC_NAMES
+from loto_enterprise.core.lr_residual import RESIDUAL
+from loto_enterprise.core.lr_integral_floor import JOKER_BASE
+from loto_enterprise.core.lr_joker_extended import EXTENDED, compare_extended
 from loto_enterprise.core.lr_slip_exchange import optimize_slips
 from loto_enterprise.core.lr_simple_auto import SIMPLE_MODE, hit_order, simple_label, simple_plan, simple_quote
 from loto_enterprise.core.lr_ticket_experts import ONLINE_TICKET_EXPERTS
@@ -293,11 +296,39 @@ def _joint_finalist(winner, contest, choices, simple_key, simple_name, reduced, 
     proof = choices.combine(proof, trials, validation_trials)
     proof = optimize_slips(choices, proof, validation_trials)
     options = {}
+    dynamic_reduced = set()
+    residual_reduced = {}
+    joker_reduced = {}
+    long_trials = {}
     for label, (values, rows_at, ticket) in (chronological or {}).items():
-        options[label] = values, rows_at
+        policy = ticket["walk_forward"]["settings"].get("selection_policy")
+        if policy == EXTENDED:
+            long_trials[label] = values, ticket
+        elif policy == RESIDUAL:
+            residual_reduced[label] = values, rows_at
+        elif policy in JOKER_BASE:
+            parent = label.rsplit(" · ", 1)[0] + " · " + CHRONO_NAMES[JOKER_BASE[policy]]
+            joker_reduced[label] = (parent, values, rows_at)
+        else:
+            options[label] = values, rows_at
+        if policy in DYNAMIC_NAMES:
+            dynamic_reduced.add(label)
         reduced[label] = values, lambda plan=ticket: plan
         contest["scores"][label] = _compact_score(ticket["walk_forward"]["summary"])
-    proof = choices.chronological(proof, options, direct, reduced_keys=frozenset(reduced))
+    original_keys = reduced.keys() - residual_reduced.keys() - joker_reduced.keys() - long_trials.keys()
+    proof = choices.chronological(proof, options, direct, reduced_keys=original_keys,
+                                  dynamic_reduced=dynamic_reduced, residual_reduced=residual_reduced,
+                                  joker_reduced=joker_reduced)
+    if len(long_trials) == 1:
+        label, = long_trials
+        values, trial = long_trials[label]
+        incumbent = None
+        if proof["selected"] in reduced:
+            baseline = reduced[proof["selected"]][1]()
+            if ticket_codes(baseline["tickets"]) == ticket_codes(trial["tickets"]):
+                incumbent = baseline["walk_forward"]["settings"].get("selection_policy")
+        proof = compare_extended(proof, label, values, trial["walk_forward"]["extended_replay"],
+                                 incumbent, coverage(trial))
     key = proof["reference"]
     best = proof["selected"]
     if best not in reduced:
@@ -337,7 +368,7 @@ def choose_auto_ticket(plan, source, *, requested_budget_lei=None, target_day=No
     _check_price(plan, ev)
     game = plan["game"]
     request = settings["budget_lei"] if requested_budget_lei is None else requested_budget_lei
-    lot = require_lottery(game, "RO")
+    require_lottery(game, "RO")
     candidates = []
     compared = []
     original = {}
@@ -376,11 +407,12 @@ def choose_auto_ticket(plan, source, *, requested_budget_lei=None, target_day=No
             daily = {}
             prefix = {}
             for method, trial in ranked_plans(template, source, hit_series=daily, include_blends=True,
-                                                include_discovery=True, include_hybrid=True, chronological=prefix):
+                                                include_discovery=True, include_hybrid=True, chronological=prefix,
+                                                include_residual=mode == SINGLE_SCHEME_MODE):
                 name = f"LR {title} · {ALL_NAMES[method]}"
                 if method in ARMS:
                     direct[name] = daily[method]
-                if method in CHRONO_NAMES:
+                if method in CHRONO_NAMES or method in (RESIDUAL, EXTENDED) or method in JOKER_BASE:
                     chronological[name] = daily[method], prefix[method], trial
                     continue
                 if method in HYBRID_NAMES:
@@ -467,7 +499,15 @@ def choose_auto_ticket(plan, source, *, requested_budget_lei=None, target_day=No
     if winner["price_bani"] > budget_in_bani(request):
         raise ValueError("Prețul Auto depășește bugetul introdus.")
     result = {**winner, "walk_forward": proof}
+    if game in ("6/49", "5/40") and pending and result["budget_mode"] == SIMPLE_MODE:
+        from loto_enterprise.core.lr_fusion_auto import challenge
+        result = challenge(result, pending[0], source)
+        from loto_enterprise.core.lr_distinct_auto import challenge_distinct
+        result = challenge_distinct(result, pending[0])
     if game == "joker":
         from loto_enterprise.core.lr_joker_allocation import allocate_joker
         result = allocate_joker(result, source, choices=pending[0] if pending else None)
+    if pending and result["budget_mode"] == SIMPLE_MODE:
+        from loto_enterprise.core.lr_surgical_pack import challenge_auto_surgical
+        result = challenge_auto_surgical(result, pending[0])
     return result

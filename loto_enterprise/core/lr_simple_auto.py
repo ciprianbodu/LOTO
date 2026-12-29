@@ -13,7 +13,12 @@ from covering.lr_five_pack import optimize_rows
 from covering.lr_orthogonal import orthogonal_rows, supports_orthogonal
 from covering.lr_repartition import repartition
 from covering.lr_simple_rows import MAX_ROWS, simple_rows
-from loto_enterprise.core.lr_chrono import ARMS, chronological_selection, daily_orders
+from loto_enterprise.core.lr_chrono import ARMS, DYNAMIC_NAMES, chronological_selection, daily_orders
+from loto_enterprise.core.lr_residual import RESIDUAL, compare_residual, residual_orders
+from loto_enterprise.core.lr_integral_adaptive import compare_combined
+from loto_enterprise.core.lr_integral_floor import compare_floor
+from loto_enterprise.core.lr_extended_slips import compare_extended_slips
+from loto_enterprise.core import lr_fusion
 from loto_enterprise.core.lr_hybrid import HYBRID_NAMES, hybrid_rankings
 from loto_enterprise.core.history import history_dates, training_cutoffs
 from loto_enterprise.core.lotteries import require_lottery
@@ -21,12 +26,12 @@ from loto_enterprise.core.lr_budget_forecast import _forecast_engine
 from loto_enterprise.core.lr_draw_prices import minimum_simple_budget_bani
 from loto_enterprise.core.lr_pattern_auto import BASE_RANKINGS, ALL_NAMES as RANKING_NAMES, _daily_rankings, _joker_series
 from loto_enterprise.core.lr_discovery import ADAPTIVE, DISCOVERY, LEARNED, adaptive_rankings, learned_rankings
-from loto_enterprise.core.lr_dual_hits import day_split, dual_winner, hit_order, promotion_check
+from loto_enterprise.core.lr_dual_hits import day_split, dual_winner, hit_order as hit_order, promotion_check
 from loto_enterprise.core.lr_joint_selection import JointSelection, coverage, covered, main_rows, validation_result
 from loto_enterprise.core.lr_simple_mix import (SlipReplays, blocks, decode_block, decode_mix, encode_rows,
                                                 mixed_rows, primary_for)
 from loto_enterprise.core.lr_played_portfolio import evaluation_contract
-from loto_enterprise.core.lr_slip_exchange import decode_exchange, exchange_rows, optimize_slips
+from loto_enterprise.core.lr_slip_exchange import decode_exchange, dynamic_slips, exchange_rows, optimize_slips
 from loto_enterprise.core.lr_walk_forward import _holdout
 
 
@@ -63,6 +68,18 @@ def layouts(game, n):
 
 
 def simple_label(key):
+    if key.startswith(("spack3:", "spack4:")):
+        return f"Compactare combinatorică {key[5]}+ · {simple_label(key[7:])}"
+    if key.startswith("distinct:"):
+        return "Extrageri distincte · " + simple_label(key.removeprefix("distinct:"))
+    if key.startswith(lr_fusion.PREFIX + "distinct:"):
+        return "Auto Joker · extrageri distincte · " + simple_label(key.removeprefix(lr_fusion.PREFIX + "distinct:"))
+    if key.startswith(lr_fusion.PREFIX + "fs540:"):
+        return "Auto cu Fixed Share · " + simple_label(key.removeprefix(lr_fusion.PREFIX + "fs540:"))
+    if key.startswith(lr_fusion.PREFIX + "fs649:"):
+        return "Auto cu Fixed Share · " + simple_label(key.removeprefix(lr_fusion.PREFIX + "fs649:"))
+    if key.startswith(lr_fusion.PREFIX):
+        return "Auto cu Standard și Fixed Share · " + simple_label(key[len(lr_fusion.PREFIX):])
     if key == EXPERIMENTAL:
         return EXPERIMENT_NAME
     if "|" in key:
@@ -89,18 +106,35 @@ def _placed(game, ranking, n, layout):
 
 
 def tickets_for(game, ranking, joker_order, n, layout):
+    from loto_enterprise.core.lr_surgical_pack import pack_surgical_rows
+
     lot = require_lottery(game, "RO")
+    surgical = None
+    if isinstance(layout, dict) and "surgical_pack" in layout:
+        surgical, layout = layout["surgical_pack"], layout["placement"]
+        if surgical not in (3, 4):
+            raise ValueError("Prag nevalid pentru compactarea combinatorică.")
+    fusion = None
+    if isinstance(layout, dict) and "fusion" in layout:
+        fusion, layout = layout["fusion"], layout["placement"]
+        if not fusion:
+            raise ValueError("Lipsește selecția zilnică pentru combinare.")
     replacements = []
     while isinstance(layout, dict) and "block" in layout:
         block, layout = layout, layout["placement"]
         a, b = block["block"]
         single = (0 <= a < b <= n and a % lot.per_ticket == 0 and b - a == lot.per_ticket)
+        # The long-history selector may add one outer slip to the two
+        # earlier exchanges. The three original in-place blocks stay intact.
+        outer = sum("source_offset" in item for item in replacements)
         if "source_offset" in block:
             src = block["source_offset"]
-            if (replacements or not single or type(src) is not int or src < 0
+            limit = 3 if game in ("6/49", "5/40") else 2
+            if (outer != len(replacements) or outer >= limit or not single or type(src) is not int or src < 0
                     or src % lot.per_ticket or src + lot.per_ticket > n):
                 raise ValueError("Poziția biletului sursă nu este validă.")
-        outer = int(bool(replacements) and "source_offset" in replacements[0])
+            if outer == 2 and len({a, *(item["block"][0] for item in replacements)}) != 3:
+                raise ValueError("Cele trei schimburi trebuie să privească bilete diferite.")
         if (len(replacements) - outer >= 3 or (not single and (a, b) not in blocks(n, lot.per_ticket))
                 or block["alternate"] not in STABLE_LAYOUTS):
             raise ValueError("Grupul înlocuit trebuie să conțină bilete întregi.")
@@ -133,6 +167,10 @@ def tickets_for(game, ranking, joker_order, n, layout):
         a, b = block["block"]
         alternate = _placed(game, block["ranking"], n, block["alternate"])
         rows = exchange_rows(rows, alternate, a, b, block.get("source_offset", a))
+    if fusion:
+        rows = lr_fusion.combine(game, rows, fusion)
+    if surgical is not None:
+        rows = pack_surgical_rows(game, rows, ranking, surgical)
     zones = [{"code": None, "pool_size": len(row), "numbers": list(row),
               "joker": int(joker_order[i % 2]) if game == "joker" else None}
              for i, row in enumerate(rows)]
@@ -293,7 +331,9 @@ def simple_plan(game, budget_lei, source, *, target_day=None, lookback=100, dept
     choices = SimpleChoices(replays, n, rankings, legacy, split, assemble, game, recent,
                             inner, {**(reduced_series or {}), **series}, draws, bonus, results,
                             learned_rankings(matrix, lot.max_n, bounds, start), bounds[start:],
-                            hybrid_rankings(matrix, lot.max_n, bounds, start, rankings))
+                            hybrid_rankings(matrix, lot.max_n, bounds, start, rankings),
+                            residual_orders(matrix, bounds, lot.max_n, start),
+                            extended_input=(matrix, bounds))
     if pending is not None:
         # Auto must first reconstruct its old decision across both ticket types.
         pending.append(choices)
@@ -307,6 +347,9 @@ def simple_plan(game, budget_lei, source, *, target_day=None, lookback=100, dept
     upgraded = choices.combine(upgraded)
     upgraded = optimize_slips(choices, upgraded)
     upgraded = choices.chronological(upgraded)
+    from loto_enterprise.core.lr_surgical_pack import challenge_simple_surgical
+
+    upgraded = challenge_simple_surgical(choices, upgraded)
     best = upgraded["selected"]
     result = original if best == winner else assemble(best)
     if result["attained"] != upgraded["selected_counts"][0]:
@@ -364,6 +407,8 @@ class SimpleChoices:
     learned: dict | None = None
     days: tuple | None = None
     hybrids: dict | None = None
+    residual: list | None = None
+    extended_input: tuple | None = None
 
     def _refined(self, key):
         """Rebuild the same exchange rule on every date, before scoring it."""
@@ -484,8 +529,9 @@ class SimpleChoices:
                 new[key] = None
         return self._compare(proof, reduced or {}, validation_trials, new)
 
-    def chronological(self, proof, reduced=None, reference_series=None, *, reduced_keys=None):
-        """Keep all earlier choices frozen before measuring the two new rules."""
+    def chronological(self, proof, reduced=None, reference_series=None, *, reduced_keys=None,
+                      dynamic_reduced=(), residual_reduced=None, joker_reduced=None):
+        """Preserve the deployed choice before comparing new chronological rules."""
         if not proof.get("hybrid") or not (proof.get("validation") or {}).get("calibration"):
             return proof
         reduced = reduced or {}
@@ -493,12 +539,16 @@ class SimpleChoices:
         orders = daily_orders(self.rankings, paid, self.days)
         self.rankings.update(orders)
         candidates = {}
+        dynamic_keys = set(dynamic_reduced)
         for method, values in orders.items():
             for layout in STABLE_LAYOUTS:
                 if layout == "orthogonal" and not supports_orthogonal(self.game, self.n):
                     continue
                 key = layout + "/" + method
-                arrays = simple_scores(self.game, values, self.draws, self.bonus, self.n, layout)
+                if method in DYNAMIC_NAMES:
+                    dynamic_keys.add(key)
+                arrays = simple_scores(self.game, values, self.draws, self.bonus, self.n, layout,
+                                       key=key, replays=self.book)
                 self.results[key] = stats(*arrays)
                 self.legacy[key] = arrays[0].max(axis=1)
                 candidates[key] = self.legacy[key]
@@ -510,8 +560,37 @@ class SimpleChoices:
         def rows_at(key, at):
             return main_rows(reduced[key][1](at)) if key in reduced else self.rows(key, at)
 
-        return chronological_selection(self.game, proof, candidates, direct, self.days, rows_at,
-                                       reduced_keys=reduced_keys)
+        result = chronological_selection(self.game, proof, candidates, direct, self.days, rows_at,
+                                         reduced_keys=reduced_keys, dynamic_keys=dynamic_keys)
+        result = dynamic_slips(self, result, candidates.keys() - reduced.keys())
+        if self.residual is None or "prefix_test" not in result:
+            return result
+        layout = "orthogonal" if supports_orthogonal(self.game, self.n) else "balanced"
+        name = layout + "/" + RESIDUAL
+        self.rankings[RESIDUAL] = self.residual
+        arrays = simple_scores(self.game, self.residual, self.draws, self.bonus, self.n, layout)
+        self.results[name] = stats(*arrays)
+        self.legacy[name] = arrays[0].max(axis=1)
+        other = residual_reduced or {}
+        options = {name: self.legacy[name], **{k: v[0] for k, v in other.items()}}
+
+        def replay(key, at):
+            return self.rows(key, at) if key == name else main_rows(other[key][1](at))
+
+        result = compare_residual(self.game, result, options, replay)
+        def replay_all(k, at):
+            if joker_reduced and k in joker_reduced:
+                return main_rows(joker_reduced[k][2](at))
+            return replay(k, at) if k in options else rows_at(k, at)
+
+        values = {**candidates, **options}
+        result = compare_combined(self.game, result, self.days, values, replay_all)
+        mapping = {}
+        for k, (parent, series, _) in (joker_reduced or {}).items():
+            mapping[parent] = k
+            values[k] = series
+        result = compare_floor(self.game, result, values, replay_all, mapping)
+        return compare_extended_slips(self, result)
 
     def discover(self, proof, reduced=None, validation_trials=None):
         """Freeze the former selector before adding models or searching new splits."""
@@ -670,6 +749,18 @@ class SimpleChoices:
         return self.legacy[key] if key in self.legacy else self.book.replay(self.n, key)
 
     def rows(self, key, at=-1):
+        if key.startswith(("spack3:", "spack4:")):
+            from loto_enterprise.core.lr_surgical_pack import (
+                pack_surgical_rows,
+                primary_method_for_key,
+            )
+
+            th = int(key[5])
+            inner = key[7:]
+            method = primary_method_for_key(inner)
+            return pack_surgical_rows(
+                self.game, self.rows(inner, at), self.rankings[method][at], th
+            )
         if key.startswith("pack:"):
             base = key[5:]
             return optimize_rows(self.game, self.rows(base, at), self.rankings[base.split("/")[1]][at])
@@ -696,7 +787,11 @@ def _assemble(game, winner, rankings, n, order, engine, quote, results, evaluate
     dates = history_dates(frame)
     bounds = training_cutoffs(frame)
     replacements = []
+    surgical = None
     original = winner
+    if original.startswith(("spack3:", "spack4:")):
+        surgical = int(original[5])
+        original = original[7:]
     while "|" in original:
         a, b, other, original, offset = decode_exchange(original)
         replacements.append((a, b, other, offset))
@@ -714,6 +809,8 @@ def _assemble(game, winner, rankings, n, order, engine, quote, results, evaluate
         layout = dict(block=[a,b], placement=layout, alternate=kind, ranking=list(rankings[alt_method][-1]))
         if offset is not None:
             layout["source_offset"] = offset
+    if surgical is not None:
+        layout = dict(surgical_pack=surgical, placement=layout)
     ranking = list(rankings[method][-1])
     tickets = tickets_for(game, ranking, order, n, layout)
     rows = [z["numbers"] for slip in tickets for z in slip]
@@ -730,7 +827,7 @@ def _assemble(game, winner, rankings, n, order, engine, quote, results, evaluate
     settings = dict(budget_mode=SIMPLE_MODE, budget_lei=budget_lei, objective=FOUR_PLUS, scheme=None,
                     selection_policy=method, lookback=actual_window, requested_lookback=lookback,
                     inverse=False, restricted=False, dynamic=False, replay_policy="daily", hit_target=4)
-    selection = dict(method=simple_label(winner) if (winner == EXPERIMENTAL or replacements or refinement or "+" in winner)
+    selection = dict(method=simple_label(winner) if (winner == EXPERIMENTAL or surgical or replacements or refinement or "+" in winner)
                      else RANKING_NAMES[method],
                      source=method, placement=layout,
                      fallback=False, validation_draws=evaluated)

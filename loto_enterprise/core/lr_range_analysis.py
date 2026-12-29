@@ -23,7 +23,7 @@ from loto_enterprise.benchmark.methods import call_method
 from loto_enterprise.core.draw_validation import valid_draw_matrix
 from loto_enterprise.core.dynamic_pools import ranked_pools
 from loto_enterprise.core.dynamic_winner import (
-    CANDIDATES, WINDOW_DAYS, WARMUP_DRAWS, _score_rows, _ticket_hit_counter, _winner,
+    CANDIDATES, WINDOW_DAYS, WARMUP_DRAWS, _score_rows, _ticket_hit_counter, _winner, five_start,
 )
 from loto_enterprise.core.history import history_dates, training_cutoffs
 from loto_enterprise.core.lotteries import require_lottery
@@ -55,6 +55,7 @@ def _dynamic_predictor(matrix, bounds, days, scheme, universe, indicators, lookb
     matrix = np.ascontiguousarray(matrix, dtype=np.int64)
     reported = set()
     counter = _ticket_hit_counter(scheme)
+    calibrated = five_start(matrix, bounds, scheme) if LR_MAX_CONSECUTIVE_RUN == 2 else None
 
     @lru_cache(maxsize=450)
     def bank(left, end):
@@ -90,7 +91,9 @@ def _dynamic_predictor(matrix, bounds, days, scheme, universe, indicators, lookb
                 hits = counter(matches)
                 for k, th in enumerate(thresholds):
                     totals[:, k] = (hits >= th).sum(axis=0)
-            winner, _ = _winner(totals, len(inner), thresholds, pool_4plus)
+            use_five = (not left and calibrated is not None and origin >= calibrated
+                        and len(eligible) == universe)
+            winner, _ = _winner(totals, len(inner), thresholds, pool_4plus, prioritize_five=use_five)
             if unavailable[winner]:
                 winner = 0
             return ranked[-1, winner].astype(int)
